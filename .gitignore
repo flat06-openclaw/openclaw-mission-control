@@ -1,0 +1,10 @@
+node_modules/
+.env
+.env.bak*
+*.bak
+*.bak-*
+*.bak.*
+backups/
+public.bak*
+data/alert-state.json
+data/openclaw-history.jsonl

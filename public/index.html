@@ -1,0 +1,690 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>FLAT06 Mission Control</title>
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+  <link rel="stylesheet" href="/style.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <aside class="sidebar">
+      <div class="brand">
+        <span class="brand-icon">⚡</span>
+        <span class="brand-text">Mission Control</span>
+      </div>
+
+      <nav class="sidebar-nav">
+        <button class="nav-btn active" data-view="overview" data-icon="📊">Overview</button>
+        <button class="nav-btn" data-view="tasks" data-icon="✓">Tasks</button>
+        <button class="nav-btn" data-view="agents" data-icon="◆">Agents</button>
+        <button class="nav-btn" data-view="content" data-icon="📝">Content</button>
+        <button class="nav-btn" data-view="approvals" data-icon="✓">Approvals</button>
+        <button class="nav-btn" data-view="council" data-icon="◯">Council</button>
+        <button class="nav-btn" data-view="calendar" data-icon="📅">Calendar</button>
+        <button class="nav-btn" data-view="projects" data-icon="□">Projects</button>
+        <button class="nav-btn" data-view="memory" data-icon="◆">Memory</button>
+        <button class="nav-btn" data-view="docs" data-icon="📄">Docs</button>
+        <button class="nav-btn" data-view="people" data-icon="👥">People</button>
+        <button class="nav-btn" data-view="office" data-icon="🏢">Office</button>
+        <button class="nav-btn" data-view="team" data-icon="👤">Team</button>
+        <button class="nav-btn" data-view="system" data-icon="⚙">System</button>
+        <button class="nav-btn" data-view="radar" data-icon="🎯">Radar</button>
+        <button class="nav-btn" data-view="factory" data-icon="🏭">Factory</button>
+        <button class="nav-btn" data-view="pipeline" data-icon="➤">Pipeline</button>
+        <button class="nav-btn" data-view="feedback" data-icon="💬">Feedback</button>
+      </nav>
+
+      <div class="sidebar-foot">
+        <div class="foot-label">Single server, single dashboard</div>
+        <div id="refresh-status">Loading...</div>
+        <div class="kbd-hint" title="Open command palette"><kbd>Ctrl</kbd>+<kbd>K</kbd> jump &middot; <kbd>/</kbd> search</div>
+      </div>
+    </aside>
+
+    <main class="main-shell">
+      <header class="topbar">
+        <div class="topbar-title">
+          <div class="eyebrow">FLAT06</div>
+          <h1 id="view-title">Overview</h1>
+        </div>
+        <div class="topbar-actions">
+          <button id="audit-mode-btn" class="secondary-btn" title="Disable write actions in this browser">Audit Mode: Off</button>
+          <button id="refresh-btn" class="primary-btn">Refresh</button>
+        </div>
+      </header>
+
+      <div class="views-container">
+        <!-- Overview View -->
+        <section id="view-overview" class="view active">
+          <div class="hero-grid">
+            <div class="panel metric-card accent-panel">
+              <div class="panel-label">OpenRouter Balance</div>
+              <div class="metric-value" id="or-balance">—</div>
+              <div class="metric-sub" id="or-detail">Loading...</div>
+            </div>
+            <div class="panel metric-card">
+              <div class="panel-label">Google API Usage</div>
+              <div class="metric-value" id="billing-total">—</div>
+              <div class="metric-sub" id="billing-detail">Loading...</div>
+            </div>
+            <div class="panel metric-card">
+              <div class="panel-label">Alerts</div>
+              <div class="metric-value" id="alerts-state">—</div>
+              <div class="metric-sub" id="alerts-detail">Loading...</div>
+            </div>
+          </div>
+
+          <div class="content-grid two-two-one">
+            <div class="panel">
+              <div class="panel-header">
+                <h2>Main Agent Route</h2>
+                <span class="status-pill" id="main-route-pill">—</span>
+              </div>
+              <div class="kv-list" id="main-route"></div>
+            </div>
+
+            <div class="panel">
+              <div class="panel-header">
+                <h2>Automation Route</h2>
+                <span class="status-pill" id="automation-route-pill">—</span>
+              </div>
+              <div class="kv-list" id="automation-route"></div>
+            </div>
+          </div>
+
+          <div class="content-grid split-main-right">
+            <div class="panel">
+              <div class="panel-header">
+                <h2>Recent Quota Events</h2>
+                <span class="panel-note" id="quota-summary">—</span>
+              </div>
+              <div id="quota-events" class="stack-list"></div>
+            </div>
+
+            <div class="panel">
+              <div class="panel-header">
+                <h2>Recent Model Switches</h2>
+                <span class="panel-note">latest detected</span>
+              </div>
+              <div id="switch-events" class="stack-list"></div>
+            </div>
+          </div>
+
+          <div class="panel">
+            <div class="panel-header">
+              <h2>Google Usage Breakdown</h2>
+              <span class="panel-note" id="billing-period">—</span>
+            </div>
+            <div id="billing-breakdown" class="stack-list compact"></div>
+          </div>
+
+          <div class="content-grid three-col">
+            <div class="panel">
+              <div class="panel-header">
+                <h2>System Health</h2>
+              </div>
+              <div class="kv-list" id="system-health"></div>
+            </div>
+
+            <div class="panel">
+              <div class="panel-header">
+                <h2>PC Metrics</h2>
+              </div>
+              <div class="kv-list" id="pc-metrics"></div>
+            </div>
+
+            <div class="panel">
+              <div class="panel-header">
+                <h2>Agent Status</h2>
+              </div>
+              <div class="kv-list" id="agent-status"></div>
+            </div>
+          </div>
+        </section>
+
+        <!-- Tasks View -->
+        <section id="view-tasks" class="view">
+          <div class="page-head">
+            <div>
+              <div class="eyebrow">Execution</div>
+              <h2>Tasks</h2>
+            </div>
+            <div class="page-actions">
+              <div class="filter-row" id="task-filters">
+                <button class="filter-btn active" data-filter="all">All</button>
+              </div>
+              <button id="new-task-btn" class="primary-btn">+ New task</button>
+            </div>
+          </div>
+          <div class="task-stat-grid" id="task-stats"></div>
+          <div class="task-layout">
+            <div class="kanban-shell panel">
+              <div class="panel-header inline-space">
+                <h3>Board</h3>
+                <span class="panel-note">Drag and drop updates tasks.json</span>
+              </div>
+              <div class="kanban" id="kanban"></div>
+            </div>
+            <aside class="panel activity-panel">
+              <div class="panel-header">
+                <h3>Live Activity</h3>
+                <span class="panel-note">model + task context</span>
+              </div>
+              <div id="task-activity" class="stack-list"></div>
+            </aside>
+          </div>
+        </section>
+
+        <!-- Agents View -->
+        <section id="view-agents" class="view">
+          <div class="page-head">
+            <div>
+              <div class="eyebrow">Operations</div>
+              <h2>Agents</h2>
+            </div>
+            <div class="page-actions">
+              <span class="panel-note" id="agents-updated">Loading...</span>
+            </div>
+          </div>
+          <div class="hero-grid">
+            <div class="panel metric-card accent-panel">
+              <div class="panel-label">Active Now</div>
+              <div class="metric-value" id="agents-running">—</div>
+              <div class="metric-sub">Running sessions</div>
+            </div>
+            <div class="panel metric-card">
+              <div class="panel-label">Total (24h)</div>
+              <div class="metric-value" id="agents-total">—</div>
+              <div class="metric-sub">Sessions seen</div>
+            </div>
+            <div class="panel metric-card">
+              <div class="panel-label">Est. Cost (24h)</div>
+              <div class="metric-value metric-sm" id="agents-cost">—</div>
+              <div class="metric-sub">USD cumulative</div>
+            </div>
+          </div>
+          <div class="panel">
+            <div class="panel-header">
+              <h3>Session Roster</h3>
+              <span class="panel-note">Last 24 hours · sorted by status</span>
+            </div>
+            <div id="agents-session-list" class="stack-list"></div>
+          </div>
+        </section>
+
+        <!-- Content View -->
+        <section id="view-content" class="view">
+          <div class="page-head">
+            <div>
+              <div class="eyebrow">Operations</div>
+              <h2>Content</h2>
+            </div>
+            <div class="page-actions">
+              <input id="content-search" type="search" placeholder="Search content…" class="search-input" autocomplete="off">
+              <span class="panel-note" id="content-count">—</span>
+            </div>
+          </div>
+          <div class="split-pane">
+            <div class="pane-list" id="content-list"></div>
+            <div class="pane-reader" id="content-reader">
+              <div class="empty">Select a document to read.</div>
+            </div>
+          </div>
+        </section>
+
+        <!-- Approvals View -->
+        <section id="view-approvals" class="view">
+          <div class="page-head">
+            <div>
+              <div class="eyebrow">Review</div>
+              <h2>Approvals</h2>
+            </div>
+            <div class="page-actions">
+              <span class="panel-note" id="approvals-count">Loading...</span>
+            </div>
+          </div>
+          <div id="approvals-list"></div>
+        </section>
+
+        <!-- Council View -->
+        <section id="view-council" class="view">
+          <div class="page-head">
+            <div>
+              <div class="eyebrow">Governance</div>
+              <h2>Council</h2>
+            </div>
+            <div class="page-actions">
+              <span class="panel-note" id="council-count">Loading...</span>
+              <input type="search" id="council-search" class="search-input" placeholder="Search decisions...">
+            </div>
+          </div>
+          <div class="split-pane">
+            <div class="pane-list" id="council-list"></div>
+            <div class="pane-reader" id="council-reader">
+              <div class="empty">Select a decision to read.</div>
+            </div>
+          </div>
+        </section>
+
+        <!-- Calendar View -->
+        <section id="view-calendar" class="view">
+          <div class="page-head">
+            <div>
+              <div class="eyebrow">Scheduling</div>
+              <h2>Calendar</h2>
+            </div>
+            <div class="page-actions">
+              <span class="panel-note">Scheduled tasks from cron health</span>
+            </div>
+          </div>
+          <div class="calendar-top-grid">
+            <div class="panel metric-card">
+              <div class="panel-label">Always Running</div>
+              <div class="metric-value" id="cron-enabled-count">—</div>
+              <div class="metric-sub" id="cron-enabled-detail">Loading...</div>
+            </div>
+            <div class="panel metric-card">
+              <div class="panel-label">Need Attention</div>
+              <div class="metric-value" id="cron-failing-count">—</div>
+              <div class="metric-sub" id="cron-failing-detail">Loading...</div>
+            </div>
+            <div class="panel metric-card">
+              <div class="panel-label">Next Wake</div>
+              <div class="metric-value metric-sm" id="cron-next-wake">—</div>
+              <div class="metric-sub" id="cron-next-wake-detail">Loading...</div>
+            </div>
+          </div>
+          <div class="calendar-layout">
+            <div class="panel">
+              <div class="panel-header">
+                <h3>Scheduled Jobs</h3>
+                <span class="panel-note" id="cron-jobs-note">—</span>
+              </div>
+              <div id="calendar-jobs" class="stack-list"></div>
+            </div>
+            <div class="panel">
+              <div class="panel-header">
+                <h3>This Week</h3>
+                <span class="panel-note">Today highlighted</span>
+              </div>
+              <div id="calendar-week" class="week-grid"></div>
+            </div>
+          </div>
+        </section>
+
+        <!-- Projects View -->
+        <section id="view-projects" class="view">
+          <div class="page-head">
+            <div>
+              <div class="eyebrow">Portfolio</div>
+              <h2>Projects</h2>
+            </div>
+            <div class="page-actions">
+              <div class="filter-row" id="projects-sort-toolbar">
+                <button class="filter-btn active" data-sort="recent">Recent</button>
+                <button class="filter-btn" data-sort="progress">Progress</button>
+                <button class="filter-btn" data-sort="priority">Priority</button>
+                <button class="filter-btn" data-sort="status">Status</button>
+              </div>
+            </div>
+          </div>
+          <div class="projects-grid" id="projects-grid"></div>
+        </section>
+
+        <!-- Memory View -->
+        <section id="view-memory" class="view">
+          <div class="page-head">
+            <div>
+              <div class="eyebrow">Knowledge</div>
+              <h2>Memory</h2>
+            </div>
+            <div class="page-actions">
+              <input id="memory-search" type="search" placeholder="Search memories…" class="search-input" autocomplete="off">
+              <span class="panel-note" id="memory-count">—</span>
+            </div>
+          </div>
+          <div class="split-pane">
+            <div class="pane-list" id="memory-list"></div>
+            <div class="pane-reader" id="memory-reader">
+              <div class="empty">Select a file to read.</div>
+            </div>
+          </div>
+        </section>
+
+        <!-- Docs View -->
+        <section id="view-docs" class="view">
+          <div class="page-head">
+            <div>
+              <div class="eyebrow">Workspace</div>
+              <h2>Docs</h2>
+            </div>
+            <div class="page-actions">
+              <input id="docs-search" type="search" placeholder="Search docs…" class="search-input" autocomplete="off">
+              <span class="panel-note" id="docs-count">—</span>
+            </div>
+          </div>
+          <div class="split-pane">
+            <div class="pane-list" id="docs-list"></div>
+            <div class="pane-reader" id="docs-reader">
+              <div class="empty">Select a document to read.</div>
+            </div>
+          </div>
+        </section>
+
+        <!-- People View -->
+        <section id="view-people" class="view">
+          <div class="mission-section">
+            <div class="mission-statement">
+              <blockquote id="people-mission-text">"Loading mission statement..."</blockquote>
+            </div>
+          </div>
+          <div class="page-head">
+            <div>
+              <div class="eyebrow">Organization</div>
+              <h2 id="people-count">People</h2>
+            </div>
+            <div class="page-actions">
+              <button id="new-person-btn" class="primary-btn">+ Add Person</button>
+            </div>
+          </div>
+          <div class="agents-grid" id="people-grid"></div>
+        </section>
+
+        <!-- Office View -->
+        <section id="view-office" class="view">
+          <div class="page-head">
+            <div>
+              <div class="eyebrow">Operations</div>
+              <h2>Office</h2>
+            </div>
+            <div class="page-actions">
+              <span class="panel-note subtle" id="office-refresh-label">Live · refreshes every 10s</span>
+            </div>
+          </div>
+          <div id="network-stats" class="office-stats-bar"></div>
+          <div id="office-floor" class="office-floor"></div>
+        </section>
+
+        <!-- Team View -->
+        <section id="view-team" class="view">
+          <div class="mission-section">
+            <div class="mission-statement">
+              <blockquote id="mission-text">"Loading mission statement..."</blockquote>
+            </div>
+          </div>
+
+          <div class="page-head">
+            <div>
+              <div class="eyebrow">Agents</div>
+              <h2 id="team-agents-count">Team</h2>
+            </div>
+          </div>
+
+          <div class="agents-grid" id="agents-grid"></div>
+        </section>
+
+        <!-- System View -->
+        <section id="view-system" class="view">
+          <div class="page-head">
+            <div>
+              <div class="eyebrow">Infrastructure</div>
+              <h2>System</h2>
+            </div>
+            <div class="page-actions">
+              <span class="panel-note" id="system-last-updated">—</span>
+            </div>
+          </div>
+          <div class="hero-grid">
+            <div class="panel metric-card">
+              <div class="panel-label">RAM Usage</div>
+              <div class="metric-value" id="sys-ram-pct">—</div>
+              <div class="metric-sub" id="sys-ram-detail">—</div>
+            </div>
+            <div class="panel metric-card">
+              <div class="panel-label">CPU Usage</div>
+              <div class="metric-value" id="sys-cpu-usage">—</div>
+              <div class="metric-sub" id="sys-cpu-usage-detail">Sampled from host CPU time</div>
+            </div>
+            <div class="panel metric-card">
+              <div class="panel-label">CPU Temp</div>
+              <div class="metric-value" id="sys-cpu-temp">—</div>
+              <div class="metric-sub">Intel coretemp</div>
+            </div>
+            <div class="panel metric-card">
+              <div class="panel-label">Disk Usage</div>
+              <div class="metric-value" id="sys-disk-pct">—</div>
+              <div class="metric-sub" id="sys-disk-detail">—</div>
+            </div>
+            <div class="panel metric-card">
+              <div class="panel-label">Gateway</div>
+              <div class="metric-value" id="sys-gw-status">—</div>
+              <div class="metric-sub" id="sys-gw-detail">—</div>
+            </div>
+          </div>
+          <div class="content-grid">
+            <div class="panel">
+              <div class="panel-header">
+                <h3>Gateway</h3>
+                <span class="panel-note" id="sys-gw-note">—</span>
+              </div>
+              <div class="kv-list" id="sys-gateway"></div>
+            </div>
+            <div class="panel">
+              <div class="panel-header">
+                <h3>Channels</h3>
+                <span class="panel-note" id="sys-channels-note">—</span>
+              </div>
+              <div class="stack-list" id="sys-channels"></div>
+            </div>
+          </div>
+          <div class="content-grid">
+            <div class="panel">
+              <div class="panel-header">
+                <h3>Host</h3>
+              </div>
+              <div class="kv-list" id="sys-host"></div>
+            </div>
+            <div class="panel">
+              <div class="panel-header">
+                <h3>Plugins</h3>
+                <span class="panel-note" id="sys-plugins-note">—</span>
+              </div>
+              <div class="stack-list" id="sys-plugins"></div>
+            </div>
+          </div>
+          <div class="content-grid">
+            <div class="panel">
+              <div class="panel-header">
+                <h3>Post-update Checklist</h3>
+                <span class="panel-note" id="sys-checklist-note">Loading...</span>
+              </div>
+              <div class="stack-list" id="sys-update-checklist"></div>
+            </div>
+            <div class="panel">
+              <div class="panel-header">
+                <h3>Model / Provider Warnings</h3>
+                <span class="panel-note" id="sys-model-note">Loading...</span>
+              </div>
+              <div class="stack-list" id="sys-model-warnings"></div>
+            </div>
+          </div>
+        </section>
+
+        <!-- Radar View -->
+        <section id="view-radar" class="view">
+          <div class="page-head">
+            <div>
+              <div class="eyebrow">Intelligence</div>
+              <h2>Radar</h2>
+            </div>
+            <div class="page-actions">
+              <span class="panel-note" id="radar-updated">—</span>
+            </div>
+          </div>
+          <div class="hero-grid" id="radar-kpis"></div>
+          <div class="content-grid">
+            <div class="panel">
+              <div class="panel-header">
+                <h3>System Signals</h3>
+                <span class="panel-note">Live readings</span>
+              </div>
+              <div id="radar-signals" class="stack-list"></div>
+            </div>
+            <div class="panel">
+              <div class="panel-header">
+                <h3>Recent Events</h3>
+                <span class="panel-note">Quota · Switches</span>
+              </div>
+              <div id="radar-events" class="stack-list"></div>
+            </div>
+          </div>
+        </section>
+
+        <!-- Factory View -->
+        <section id="view-factory" class="view">
+          <div class="page-head">
+            <div>
+              <div class="eyebrow">Automation</div>
+              <h2>Factory</h2>
+            </div>
+            <div class="page-actions">
+              <span class="panel-note" id="factory-summary">Loading...</span>
+            </div>
+          </div>
+          <div class="hero-grid">
+            <div class="panel metric-card accent-panel">
+              <div class="panel-label">Active Jobs</div>
+              <div class="metric-value" id="factory-active">—</div>
+              <div class="metric-sub">Enabled automations</div>
+            </div>
+            <div class="panel metric-card">
+              <div class="panel-label">Failing</div>
+              <div class="metric-value" id="factory-failing">—</div>
+              <div class="metric-sub">Consecutive errors</div>
+            </div>
+            <div class="panel metric-card">
+              <div class="panel-label">Next Run</div>
+              <div class="metric-value metric-sm" id="factory-next">—</div>
+              <div class="metric-sub" id="factory-next-name">—</div>
+            </div>
+            <div class="panel metric-card">
+              <div class="panel-label">Last Ran</div>
+              <div class="metric-value metric-sm" id="factory-last-ran">—</div>
+              <div class="metric-sub" id="factory-last-ran-name">—</div>
+            </div>
+          </div>
+          <div class="panel">
+            <div class="panel-header">
+              <h3>Active Jobs</h3>
+              <span class="panel-note" id="factory-active-count">—</span>
+            </div>
+            <div id="factory-jobs-active" class="stack-list"></div>
+          </div>
+          <div class="panel" id="factory-disabled-panel">
+            <div class="panel-header">
+              <h3>Disabled</h3>
+              <span class="panel-note" id="factory-disabled-count">—</span>
+            </div>
+            <div id="factory-jobs-disabled" class="stack-list"></div>
+          </div>
+        </section>
+
+        <!-- Pipeline View -->
+        <section id="view-pipeline" class="view">
+          <div class="page-head">
+            <div>
+              <div class="eyebrow">Activity</div>
+              <h2>Pipeline</h2>
+            </div>
+            <div class="page-actions">
+              <span class="panel-note" id="pipeline-updated">Loading...</span>
+            </div>
+          </div>
+          <div class="split-main-right" style="margin-bottom:18px">
+            <div class="panel">
+              <div class="panel-header">
+                <h3>Session Activity</h3>
+                <span class="panel-note">Last 24 hours</span>
+              </div>
+              <div id="pipeline-sessions" class="stack-list"></div>
+            </div>
+            <div class="panel">
+              <div class="panel-header">
+                <h3>Model Events</h3>
+                <span class="panel-note">Quota · Switches</span>
+              </div>
+              <div id="pipeline-events" class="stack-list"></div>
+            </div>
+          </div>
+        </section>
+
+        <!-- Feedback View -->
+        <section id="view-feedback" class="view">
+          <div class="page-head">
+            <div>
+              <div class="eyebrow">Communication</div>
+              <h2>Feedback</h2>
+            </div>
+            <div class="page-actions">
+              <button id="new-feedback-btn" class="primary-btn">+ Add Feedback</button>
+            </div>
+          </div>
+          <div class="panel">
+            <div class="panel-header">
+              <h3>Feedback Log</h3>
+              <span class="panel-note">Bugs · Ideas · Notes</span>
+            </div>
+            <div id="feedback-list" class="stack-list"></div>
+          </div>
+        </section>
+      </div>
+    </main>
+  </div>
+
+  <div id="toast-container" class="toast-container"></div>
+
+  <div id="cmd-palette" class="cmd-palette" role="dialog" aria-modal="true">
+    <div class="cmd-palette-box">
+      <input id="cmd-palette-input" type="text" placeholder="Jump to view…" autocomplete="off" spellcheck="false" />
+      <div id="cmd-palette-list" class="cmd-palette-list"></div>
+      <div class="cmd-palette-hint"><kbd>↑</kbd><kbd>↓</kbd> navigate · <kbd>Enter</kbd> open · <kbd>Esc</kbd> close</div>
+    </div>
+  </div>
+
+  <dialog id="task-modal" class="mc-dialog">
+    <form method="dialog" id="task-modal-form" class="mc-dialog-form">
+      <h3 id="task-modal-title">New task</h3>
+      <label class="mc-field">
+        <span>Title</span>
+        <input type="text" id="task-modal-title-input" required maxlength="200" />
+      </label>
+      <label class="mc-field">
+        <span>Description</span>
+        <textarea id="task-modal-desc-input" rows="3" maxlength="2000"></textarea>
+      </label>
+      <label class="mc-field">
+        <span>Assignee</span>
+        <input type="text" id="task-modal-assignee-input" list="task-modal-assignees" placeholder="ClawPrime" maxlength="80" />
+        <datalist id="task-modal-assignees"></datalist>
+      </label>
+      <label class="mc-field">
+        <span>Status</span>
+        <select id="task-modal-status-input">
+          <option value="Backlog">Backlog</option>
+          <option value="In Progress">In Progress</option>
+          <option value="Review">Review</option>
+          <option value="Done">Done</option>
+        </select>
+      </label>
+      <div class="mc-dialog-actions">
+        <button type="button" id="task-modal-cancel" class="secondary-btn">Cancel</button>
+        <button type="submit" id="task-modal-save" class="primary-btn">Save</button>
+      </div>
+    </form>
+  </dialog>
+
+  <script src="/app.js"></script>
+</body>
+</html>

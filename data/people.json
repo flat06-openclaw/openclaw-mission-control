@@ -1,0 +1,16 @@
+{
+  "contacts": [
+    {
+      "id": "person-bimo",
+      "name": "Bimo",
+      "role": "OWNER - FLAT06",
+      "org": "",
+      "channel": "Telegram",
+      "contact": "8028327378",
+      "tags": ["owner", "team"],
+      "icon": "👑",
+      "color": "#7dd3fc",
+      "notes": "Primary operator. All autonomous decisions escalate here."
+    }
+  ]
+}

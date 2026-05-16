@@ -98,7 +98,7 @@ let lastCpuUsageAt = lastCpuSample?.at || Date.now();
 
 function updateCpuUsage() {
   const next = readCpuSample();
-  if (!next) return { percent: lastCpuUsage, updatedAt: new Date(lastCpuUsageAt).toISOString() };
+  if (!next) return getCpuUsageSnapshot();
   if (lastCpuSample) {
     const totalDelta = next.total - lastCpuSample.total;
     const idleDelta = next.idle - lastCpuSample.idle;
@@ -108,8 +108,15 @@ function updateCpuUsage() {
     }
   }
   lastCpuSample = next;
+  return getCpuUsageSnapshot();
+}
+
+function getCpuUsageSnapshot() {
   return {
     percent: lastCpuUsage,
+    source: 'host-cpu-time',
+    sampleWindowMs: 5000,
+    sampledAtMs: lastCpuUsageAt,
     updatedAt: new Date(lastCpuUsageAt).toISOString(),
   };
 }
@@ -3786,8 +3793,8 @@ app.get('/api/system-health', (req, res) => {
       health.pc.disk = { error: 'Could not read disk usage' };
     }
 
-    // PC Health: CPU Usage
-    health.pc.cpuUsage = updateCpuUsage();
+    // PC Health: CPU Usage (shared 5s host CPU snapshot)
+    health.pc.cpuUsage = getCpuUsageSnapshot();
 
     // PC Health: CPU Temperature (shared Intel coretemp Package sensor snapshot)
     health.pc.cpuTemp = readCpuTemperature();
@@ -4032,7 +4039,7 @@ app.get('/api/system', requireDashboardAuth, async (req, res) => {
       }
     } catch { /* ignore */ }
 
-    const cpuUsage = updateCpuUsage();
+    const cpuUsage = getCpuUsageSnapshot();
 
     const cpuTemp = readCpuTemperature();
 

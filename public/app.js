@@ -195,6 +195,18 @@ async function loadOverview() {
   el('refresh-status').textContent = `Updated ${timeAgo(data.updatedAt)}`;
 }
 
+function formatCpuUsage(cpuUsage) {
+  return Number.isFinite(cpuUsage?.percent) ? `${cpuUsage.percent}%` : '—';
+}
+
+function cpuUsageDetail(cpuUsage) {
+  if (!cpuUsage || typeof cpuUsage !== 'object') return 'Host CPU time sample';
+  const source = cpuUsage.source || 'host-cpu-time';
+  const windowSec = cpuUsage.sampleWindowMs ? `${Math.round(cpuUsage.sampleWindowMs / 1000)}s sample` : 'sample';
+  const updated = cpuUsage.updatedAt ? ` · ${timeAgo(cpuUsage.updatedAt)}` : '';
+  return `${source} · ${windowSec}${updated}`;
+}
+
 function formatCpuTemp(cpuTemp) {
   if (cpuTemp && typeof cpuTemp === 'object') {
     if (Number.isFinite(cpuTemp.celsius)) return `${cpuTemp.celsius}°C`;
@@ -237,7 +249,7 @@ function renderSystemHealth(health) {
     </div>
     <div class="kv-row">
       <span>CPU Usage</span>
-      <strong class="status-text ${cpuUsageStatus}">${cpuUsagePercent !== null ? `${cpuUsagePercent}%` : '—'}</strong>
+      <strong class="status-text ${cpuUsageStatus}" title="${escapeHtml(cpuUsageDetail(pc.cpuUsage))}">${formatCpuUsage(pc.cpuUsage)}</strong>
     </div>
     <div class="kv-row">
       <span>CPU Package Temp</span>
@@ -1831,11 +1843,58 @@ refreshCurrentView().catch(err => {
 });
 updateAuditModeUi();
 
+async function refreshLiveSystemMetrics() {
+  if (!['overview', 'system'].includes(state.currentView)) return;
+  try {
+    const res = await fetch('/api/system-health', { credentials: 'include' });
+    if (!res.ok) throw new Error(`System health API error: ${res.status}`);
+    const health = await res.json();
+    if (state.currentView === 'overview') {
+      renderSystemHealth(health);
+      el('refresh-status').textContent = `Updated ${timeAgo(health.timestamp)}`;
+      return;
+    }
+    if (state.currentView === 'system') {
+      const h = {
+        ...(health.pc || {}),
+        hostname: el('sys-hostname')?.textContent || '',
+        platform: el('sys-platform')?.textContent || '',
+        nodeVersion: el('sys-node-version')?.textContent || '',
+      };
+      const cpuPct = h.cpuUsage?.percent ?? null;
+      const ramPct = h.ram?.percent ?? null;
+      const diskPct = h.disk?.percent ?? null;
+      const ramStatus = ramPct > 90 ? 'critical' : ramPct > 75 ? 'warn' : 'ok';
+      const diskStatus = diskPct > 90 ? 'critical' : diskPct > 80 ? 'warn' : 'ok';
+      const cpuStatus = cpuPct > 90 ? 'critical' : cpuPct > 75 ? 'warn' : 'ok';
+      el('sys-ram-pct').textContent = ramPct !== null ? `${ramPct}%` : '—';
+      el('sys-ram-pct').className = `metric-value status-text ${ramStatus}`;
+      el('sys-ram-detail').textContent = h.ram ? `${h.ram.used} / ${h.ram.total} GB` : '—';
+      el('sys-cpu-usage').textContent = formatCpuUsage(h.cpuUsage);
+      el('sys-cpu-usage').className = `metric-value status-text ${cpuStatus}`;
+      el('sys-cpu-usage').title = cpuUsageDetail(h.cpuUsage);
+      el('sys-cpu-usage-detail').textContent = cpuUsageDetail(h.cpuUsage);
+      el('sys-cpu-temp').textContent = formatCpuTemp(h.cpuTemp);
+      el('sys-cpu-temp').title = cpuTempDetail(h.cpuTemp);
+      el('sys-disk-pct').textContent = diskPct !== null ? `${diskPct}%` : '—';
+      el('sys-disk-pct').className = `metric-value status-text ${diskStatus}`;
+      el('sys-disk-detail').textContent = h.disk ? `${h.disk.used} / ${h.disk.total} GB` : '—';
+      el('refresh-status').textContent = `Updated ${timeAgo(health.timestamp)}`;
+    }
+  } catch (err) {
+    console.error(err);
+  }
+}
+
 setInterval(() => {
   if (['overview', 'calendar', 'projects'].includes(state.currentView)) {
     refreshCurrentView().catch(console.error);
   }
 }, 60000);
+
+setInterval(() => {
+  refreshLiveSystemMetrics().catch(console.error);
+}, 5000);
 
 // ── Sidebar scroll position persistence ───────────────────────────
 (function persistSidebarScroll() {
@@ -1990,9 +2049,10 @@ async function loadSystem() {
   el('sys-ram-pct').className = `metric-value status-text ${ramStatus}`;
   el('sys-ram-detail').textContent = h.ram ? `${h.ram.used} / ${h.ram.total} GB` : '—';
 
-  el('sys-cpu-usage').textContent = cpuPct !== null ? `${cpuPct}%` : '—';
+  el('sys-cpu-usage').textContent = formatCpuUsage(h.cpuUsage);
   el('sys-cpu-usage').className = `metric-value status-text ${cpuStatus}`;
-  el('sys-cpu-usage-detail').textContent = h.cpuUsage?.updatedAt ? `Updated ${timeAgo(h.cpuUsage.updatedAt)}` : 'Sample pending';
+  el('sys-cpu-usage').title = cpuUsageDetail(h.cpuUsage);
+  el('sys-cpu-usage-detail').textContent = cpuUsageDetail(h.cpuUsage);
 
   el('sys-cpu-temp').textContent = formatCpuTemp(h.cpuTemp);
   el('sys-cpu-temp').title = cpuTempDetail(h.cpuTemp);
@@ -2060,6 +2120,7 @@ async function loadSystem() {
   renderPostUpdateChecklist(data, reliability, modelControl);
   renderModelWarnings(modelControl);
   updateAuditModeUi();
+  refreshLiveSystemMetrics().catch(console.error);
 }
 
 function renderPostUpdateChecklist(systemData, reliability, modelControl) {

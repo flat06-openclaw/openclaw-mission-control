@@ -195,6 +195,22 @@ async function loadOverview() {
   el('refresh-status').textContent = `Updated ${timeAgo(data.updatedAt)}`;
 }
 
+function formatCpuTemp(cpuTemp) {
+  if (cpuTemp && typeof cpuTemp === 'object') {
+    if (Number.isFinite(cpuTemp.celsius)) return `${cpuTemp.celsius}°C`;
+    return cpuTemp.error || '—';
+  }
+  return Number.isFinite(cpuTemp) ? `${cpuTemp}°C` : '—';
+}
+
+function cpuTempDetail(cpuTemp) {
+  if (!cpuTemp || typeof cpuTemp !== 'object') return 'Intel coretemp Package id 0';
+  const label = cpuTemp.label || 'Package id 0';
+  const source = cpuTemp.source || 'coretemp-pkg';
+  const updated = cpuTemp.updatedAt ? ` · ${timeAgo(cpuTemp.updatedAt)}` : '';
+  return `${source} · ${label}${updated}`;
+}
+
 function renderSystemHealth(health) {
   const pc = health.pc || {};
   const agents = health.agents || {};
@@ -224,8 +240,8 @@ function renderSystemHealth(health) {
       <strong class="status-text ${cpuUsageStatus}">${cpuUsagePercent !== null ? `${cpuUsagePercent}%` : '—'}</strong>
     </div>
     <div class="kv-row">
-      <span>CPU Temp</span>
-      <strong>${pc.cpuTemp?.celsius ? `${pc.cpuTemp.celsius}°C` : pc.cpuTemp?.error || '—'}</strong>
+      <span>CPU Package Temp</span>
+      <strong title="${escapeHtml(cpuTempDetail(pc.cpuTemp))}">${formatCpuTemp(pc.cpuTemp)}</strong>
     </div>
     <div class="kv-row">
       <span>Disk ${pc.disk?.percent || '?'}%</span>
@@ -1978,7 +1994,8 @@ async function loadSystem() {
   el('sys-cpu-usage').className = `metric-value status-text ${cpuStatus}`;
   el('sys-cpu-usage-detail').textContent = h.cpuUsage?.updatedAt ? `Updated ${timeAgo(h.cpuUsage.updatedAt)}` : 'Sample pending';
 
-  el('sys-cpu-temp').textContent = h.cpuTemp ? `${h.cpuTemp}°C` : '—';
+  el('sys-cpu-temp').textContent = formatCpuTemp(h.cpuTemp);
+  el('sys-cpu-temp').title = cpuTempDetail(h.cpuTemp);
 
   el('sys-disk-pct').textContent = diskPct !== null ? `${diskPct}%` : '—';
   el('sys-disk-pct').className = `metric-value status-text ${diskStatus}`;

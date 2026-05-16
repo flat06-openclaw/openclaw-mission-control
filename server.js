@@ -117,6 +117,74 @@ function updateCpuUsage() {
 setInterval(updateCpuUsage, 5000).unref();
 updateCpuUsage();
 
+let lastCpuTempSnapshot = null;
+const CPU_TEMP_CACHE_MS = 30000;
+
+function readCpuTemperature() {
+  const now = Date.now();
+  if (lastCpuTempSnapshot && now - lastCpuTempSnapshot.sampledAtMs < CPU_TEMP_CACHE_MS) {
+    return lastCpuTempSnapshot;
+  }
+
+  const snapshot = {
+    celsius: null,
+    source: 'coretemp-pkg',
+    sensor: 'coretemp',
+    label: 'Package id 0',
+    path: null,
+    sampledAtMs: now,
+    updatedAt: new Date(now).toISOString(),
+  };
+
+  try {
+    const hwmonBase = '/sys/class/hwmon';
+    const hwmonDirs = fs.readdirSync(hwmonBase);
+    for (const dir of hwmonDirs) {
+      const dirPath = `${hwmonBase}/${dir}`;
+      let sensorName = null;
+      try {
+        sensorName = fs.readFileSync(`${dirPath}/name`, 'utf8').trim();
+      } catch {
+        continue;
+      }
+      if (sensorName !== 'coretemp') continue;
+
+      const tempInputs = fs.readdirSync(dirPath)
+        .filter(name => /^temp\d+_input$/.test(name))
+        .sort((a, b) => Number(a.match(/\d+/)[0]) - Number(b.match(/\d+/)[0]));
+
+      let selected = tempInputs.find(input => {
+        const base = input.replace('_input', '');
+        try {
+          return fs.readFileSync(`${dirPath}/${base}_label`, 'utf8').trim() === 'Package id 0';
+        } catch {
+          return false;
+        }
+      }) || 'temp1_input';
+
+      const base = selected.replace('_input', '');
+      const inputPath = `${dirPath}/${selected}`;
+      const raw = parseInt(fs.readFileSync(inputPath, 'utf8').trim(), 10);
+      const label = fs.existsSync(`${dirPath}/${base}_label`)
+        ? fs.readFileSync(`${dirPath}/${base}_label`, 'utf8').trim()
+        : 'Package id 0';
+
+      snapshot.celsius = Math.round(raw / 1000);
+      snapshot.label = label;
+      snapshot.path = inputPath;
+      lastCpuTempSnapshot = snapshot;
+      return snapshot;
+    }
+
+    snapshot.error = 'hwmon coretemp not found';
+  } catch (e) {
+    snapshot.error = e.message;
+  }
+
+  lastCpuTempSnapshot = snapshot;
+  return snapshot;
+}
+
 function loadEnvFile(filePath) {
   const env = {};
   if (!fs.existsSync(filePath)) return env;
@@ -3721,31 +3789,8 @@ app.get('/api/system-health', (req, res) => {
     // PC Health: CPU Usage
     health.pc.cpuUsage = updateCpuUsage();
 
-    // PC Health: CPU Temperature (Intel coretemp — dynamic hwmon scan)
-    try {
-      const hwmonBase = '/sys/class/hwmon';
-      const hwmonDirs = fs.readdirSync(hwmonBase);
-      let cpuTempPath = null;
-      for (const dir of hwmonDirs) {
-        const namePath = `${hwmonBase}/${dir}/name`;
-        try {
-          const sensorName = fs.readFileSync(namePath, 'utf8').trim();
-          if (sensorName === 'coretemp') {
-            cpuTempPath = `${hwmonBase}/${dir}/temp1_input`;
-            break;
-          }
-        } catch { /* skip dirs without name file */ }
-      }
-      if (cpuTempPath && fs.existsSync(cpuTempPath)) {
-        const tempRaw = fs.readFileSync(cpuTempPath, 'utf8').trim();
-        const tempC = Math.round(parseInt(tempRaw) / 1000);
-        health.pc.cpuTemp = { celsius: tempC, source: 'coretemp-pkg' };
-      } else {
-        health.pc.cpuTemp = { error: 'hwmon coretemp not found' };
-      }
-    } catch (e) {
-      health.pc.cpuTemp = { error: e.message };
-    }
+    // PC Health: CPU Temperature (shared Intel coretemp Package sensor snapshot)
+    health.pc.cpuTemp = readCpuTemperature();
 
     // Agent Health: Check sessions
     const sessionsPath = path.join(OPENCLAW_BASE, 'agents/main/sessions/sessions.json');
@@ -3989,18 +4034,7 @@ app.get('/api/system', requireDashboardAuth, async (req, res) => {
 
     const cpuUsage = updateCpuUsage();
 
-    let cpuTemp = null;
-    try {
-      const hwmonDirs = fs.readdirSync('/sys/class/hwmon');
-      for (const dir of hwmonDirs) {
-        try {
-          if (fs.readFileSync(`/sys/class/hwmon/${dir}/name`, 'utf8').trim() === 'coretemp') {
-            cpuTemp = Math.round(parseInt(fs.readFileSync(`/sys/class/hwmon/${dir}/temp1_input`, 'utf8').trim()) / 1000);
-            break;
-          }
-        } catch { /* skip */ }
-      }
-    } catch { /* ignore */ }
+    const cpuTemp = readCpuTemperature();
 
     result.health = {
       ram: { used: Math.round((usedMem / 1024 / 1024 / 1024) * 10) / 10, total: Math.round((totalMem / 1024 / 1024 / 1024) * 10) / 10, percent: ramPercent },

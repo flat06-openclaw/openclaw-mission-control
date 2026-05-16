@@ -236,7 +236,77 @@ app.get('/api/cron', (req, res) => {
   }
 });
 
-// --- Sessions ---
+// --- Agents + Sessions ---
+function readConfiguredAgents() {
+  try {
+    const configPath = path.join(OPENCLAW_BASE, 'openclaw.json');
+    const config = JSON.parse(fs.readFileSync(configPath, 'utf8'));
+    const list = config.agents?.list || [];
+    return list.map(agent => {
+      const model = agent.model || null;
+      const primaryModel = typeof model === 'string' ? model : (model?.primary || null);
+      const fallbackModels = Array.isArray(model?.fallbacks) ? model.fallbacks : [];
+      return {
+        id: agent.id,
+        name: agent.name || agent.id,
+        workspace: agent.workspace || null,
+        agentDir: agent.agentDir || null,
+        runtime: agent.agentRuntime?.id || null,
+        toolsProfile: agent.tools?.profile || null,
+        primaryModel,
+        fallbackModels,
+        bindingCount: 0,
+        isDefault: agent.id === 'main',
+      };
+    }).filter(agent => agent.id);
+  } catch {
+    return [];
+  }
+}
+
+app.get('/api/agents', (req, res) => {
+  try {
+    const agents = readConfiguredAgents();
+    const sessionsPathByAgent = Object.fromEntries(listAgentIds().map(agentId => [
+      agentId,
+      path.join(OPENCLAW_BASE, `agents/${agentId}/sessions/sessions.json`),
+    ]));
+
+    const result = agents.map(agent => {
+      const sessionsPath = sessionsPathByAgent[agent.id];
+      let sessionCount = 0;
+      let lastActiveAt = null;
+      let runningSessions = 0;
+      let recentModel = null;
+      if (sessionsPath && fs.existsSync(sessionsPath)) {
+        try {
+          const sessions = Object.values(JSON.parse(fs.readFileSync(sessionsPath, 'utf8')) || {});
+          sessionCount = sessions.length;
+          for (const s of sessions) {
+            if (!s) continue;
+            if (s.status === 'running' || s.status === 'busy') runningSessions += 1;
+            if (s.updatedAt && (!lastActiveAt || s.updatedAt > lastActiveAt)) {
+              lastActiveAt = s.updatedAt;
+              recentModel = s.model || recentModel;
+            }
+          }
+        } catch {}
+      }
+      return {
+        ...agent,
+        sessionCount,
+        runningSessions,
+        lastActiveAt,
+        recentModel,
+      };
+    });
+
+    res.json({ updatedAt: new Date().toISOString(), agents: result });
+  } catch (e) {
+    res.status(500).json({ error: e.message });
+  }
+});
+
 function listAgentIds() {
   const ids = new Set(['main']);
   try {

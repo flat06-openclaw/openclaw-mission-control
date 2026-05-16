@@ -1283,26 +1283,76 @@ function renderListAndReader(listId, readerId, items) {
 }
 
 const CHANNEL_ICON = { discord: '💬', telegram: '✈️', main: '🖥️', cron: '⏰', unknown: '◆' };
+const AGENT_ICON = { main: '🧠', automation: '⏱️', dev: '🛠️', auditor: '🔍' };
+
+function shortModelName(model) {
+  return String(model || '—')
+    .replace(/^openrouter\//, '')
+    .replace(/^anthropic\//, '')
+    .replace(/^openai-codex\//, '')
+    .replace(/^google\//, '')
+    .replace('claude-', 'Claude ')
+    .replace('gemini-', 'Gemini ')
+    .replace('gpt-', 'GPT-');
+}
+
+function renderAgentRegistry(agents) {
+  el('agents-configured').textContent = agents.length || '—';
+  el('agents-registry-note').textContent = `${agents.length} configured · ${agents.reduce((sum, a) => sum + (a.fallbackModels?.length || 0), 0)} fallbacks`;
+  el('agents-registry').innerHTML = agents.length ? agents.map(a => {
+    const activeClass = a.runningSessions > 0 ? 'online' : 'idle';
+    const fallbacks = a.fallbackModels?.length ? a.fallbackModels.map(m => `<span class="skill-tag">${escapeHtml(shortModelName(m))}</span>`).join('') : '<span class="subtle">No fallback configured</span>';
+    const workspace = String(a.workspace || '—').replace('/home/flat06/.openclaw/', '~/.openclaw/');
+    return `
+      <div class="agent-card">
+        <div class="agent-header">
+          <div class="agent-avatar">${AGENT_ICON[a.id] || '◆'}</div>
+          <div class="agent-info">
+            <h3>${escapeHtml(a.name || a.id)}${a.isDefault ? ' <span class="status-pill ok">default</span>' : ''}</h3>
+            <div class="agent-role">${escapeHtml(a.id)}</div>
+          </div>
+        </div>
+        <div class="agent-desc">${escapeHtml(workspace)}</div>
+        <div class="agent-meta">
+          <div class="agent-meta-row"><span class="agent-meta-label">Status</span><span class="agent-status ${activeClass}">${a.runningSessions > 0 ? `${a.runningSessions} running` : 'idle'}</span></div>
+          <div class="agent-meta-row"><span class="agent-meta-label">Main model</span><span class="agent-meta-value">${escapeHtml(shortModelName(a.primaryModel))}</span></div>
+          <div class="agent-meta-row"><span class="agent-meta-label">Runtime</span><span class="agent-meta-value">${escapeHtml(a.runtime || 'default')}</span></div>
+          <div class="agent-meta-row"><span class="agent-meta-label">Sessions</span><span class="agent-meta-value">${a.sessionCount || 0}${a.lastActiveAt ? ` · ${timeAgo(new Date(a.lastActiveAt).toISOString())}` : ''}</span></div>
+        </div>
+        <div>
+          <div class="agent-meta-label" style="margin-bottom:8px">Fallback chain</div>
+          <div class="agent-skills">${fallbacks}</div>
+        </div>
+      </div>`;
+  }).join('') : '<div class="empty">No configured agents found.</div>';
+}
 
 async function loadAgents() {
-  let data;
+  let sessionsData;
+  let agentsData;
   try {
-    const res = await fetch('/api/sessions', { credentials: 'include' });
-    if (!res.ok) throw new Error(`Sessions API error: ${res.status}`);
-    data = await res.json();
+    const [sessionsRes, agentsRes] = await Promise.all([
+      fetch('/api/sessions', { credentials: 'include' }),
+      fetch('/api/agents', { credentials: 'include' }),
+    ]);
+    if (!sessionsRes.ok) throw new Error(`Sessions API error: ${sessionsRes.status}`);
+    if (!agentsRes.ok) throw new Error(`Agents API error: ${agentsRes.status}`);
+    sessionsData = await sessionsRes.json();
+    agentsData = await agentsRes.json();
   } catch (err) {
     showToast(`Agents failed to load: ${err.message}`);
     return;
   }
 
-  const sessions = data.sessions || [];
+  const sessions = sessionsData.sessions || [];
+  const agents = agentsData.agents || [];
   const running = sessions.filter(s => s.status === 'running' || s.status === 'busy');
   const totalCost = sessions.reduce((sum, s) => sum + (s.estimatedCostUsd || 0), 0);
-  const totalTokens = sessions.reduce((sum, s) => sum + (s.totalTokens || 0), 0);
 
-  el('agents-updated').textContent = `Updated ${timeAgo(new Date().toISOString())} · ${sessions.length} sessions`;
+  renderAgentRegistry(agents);
+  el('agents-updated').textContent = `Updated ${timeAgo(agentsData.updatedAt || new Date().toISOString())} · ${sessions.length} sessions`;
   el('agents-running').textContent = running.length;
-  el('agents-total').textContent = sessions.length;
+  el('agents-total').textContent = `${sessions.length} sessions seen`;
   el('agents-cost').textContent = totalCost > 0 ? `$${totalCost.toFixed(2)}` : '—';
 
   el('agents-session-list').innerHTML = sessions.length ? sessions.map(s => {
@@ -1311,11 +1361,7 @@ async function loadAgents() {
     const statusClass = isRunning ? 'ok'
       : s.status === 'stale' ? 'stale'
       : s.status === 'failed' ? 'critical' : 'idle';
-    const modelShort = (s.model || '—')
-      .replace(/^[^/]+\//, '')
-      .replace('claude-', '')
-      .replace('gemini-', 'Gemini ')
-      .replace('gpt-', 'GPT-');
+    const modelShort = shortModelName(s.model);
     const cost = s.estimatedCostUsd ? `$${s.estimatedCostUsd.toFixed(3)}` : '—';
     const tokens = s.totalTokens ? `${(s.totalTokens / 1000).toFixed(0)}k` : '—';
     return `

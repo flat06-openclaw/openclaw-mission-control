@@ -190,25 +190,32 @@
           </div>
           <div class="hero-grid">
             <div class="panel metric-card accent-panel">
+              <div class="panel-label">Configured Agents</div>
+              <div class="metric-value" id="agents-configured">—</div>
+              <div class="metric-sub">OpenClaw registry</div>
+            </div>
+            <div class="panel metric-card">
               <div class="panel-label">Active Now</div>
               <div class="metric-value" id="agents-running">—</div>
               <div class="metric-sub">Running sessions</div>
             </div>
             <div class="panel metric-card">
-              <div class="panel-label">Total (24h)</div>
-              <div class="metric-value" id="agents-total">—</div>
-              <div class="metric-sub">Sessions seen</div>
-            </div>
-            <div class="panel metric-card">
-              <div class="panel-label">Est. Cost (24h)</div>
+              <div class="panel-label">Est. Cost (48h)</div>
               <div class="metric-value metric-sm" id="agents-cost">—</div>
-              <div class="metric-sub">USD cumulative</div>
+              <div class="metric-sub" id="agents-total">Sessions seen</div>
             </div>
           </div>
           <div class="panel">
             <div class="panel-header">
+              <h3>Agent Registry</h3>
+              <span class="panel-note" id="agents-registry-note">Configured agents · model chains</span>
+            </div>
+            <div id="agents-registry" class="agents-grid"></div>
+          </div>
+          <div class="panel">
+            <div class="panel-header">
               <h3>Session Roster</h3>
-              <span class="panel-note">Last 24 hours · sorted by status</span>
+              <span class="panel-note">Last 48 hours · sorted by status</span>
             </div>
             <div id="agents-session-list" class="stack-list"></div>
           </div>

@@ -787,7 +787,13 @@ function detectProvider(entry) {
 
 function detectModel(entry) {
   const p = entry.payload || {};
-  return p.model || p.sourceModel || p.candidateModel || null;
+  if (p.model || p.sourceModel || p.candidateModel) {
+    return p.model || p.sourceModel || p.candidateModel;
+  }
+  // Fall back to the model named in the message text (e.g. "...model=claude-sonnet-4-6...")
+  // so genuine alerts show the model instead of "unknown".
+  const m = (entry.message || '').match(/\bmodel=([A-Za-z0-9._-]+)/);
+  return m ? m[1] : null;
 }
 
 function detectCooldownMs(entry) {
@@ -832,6 +838,15 @@ function classifyEvent(entry) {
   // bucket so /timeout|terminated/ heuristics don't capture it.
   if (entryIsWatchdogTimeout(entry)) {
     return 'watchdog';
+  }
+
+  // A *successful* live session turn is an INFO success log. Its numeric metrics
+  // (outBytes=403, rawLines=429, durationMs=402…) are byte/line/ms counts, NOT
+  // HTTP status codes — never let them trip the quota/billing heuristics below.
+  // The failure variant ("live session turn failed:") has no "turn:" token, so
+  // genuine turn failures still fall through to classification.
+  if (/\blive session turn:/i.test(msg)) {
+    return 'info';
   }
 
   // A successful fallback may contain the previous Codex error in previousAttempts.
@@ -1800,6 +1815,11 @@ function readRecentReliabilityWarnings() {
         if (/aliases:guild|guild:OpenClaw/i.test(msg)) return false;
         if (/health.*websocket|gateway\/ws/i.test(msg)) return false;
         if (isBenignZapierMention(msg)) return false;
+        // Successful live session turns are INFO success logs; their numeric metrics
+        // (outBytes=403, rawLines=429, durationMs=402...) are not HTTP statuses, so the
+        // 40x/429 patterns below must not match them. Genuine "live session turn failed:"
+        // lines lack the "turn:" token and still pass through.
+        if (/\blive session turn:/i.test(msg)) return false;
         if (/^elevated command\s+(grep|rg).*(quota|rate-limit|rate_limit|usage limit|\b429\b)/i.test(msg)) return false;
 
         // Prefer recent events for the reliability panel.

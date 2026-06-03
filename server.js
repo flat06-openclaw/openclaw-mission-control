@@ -4,7 +4,8 @@ const express = require('express');
 const fs = require('fs');
 const path = require('path');
 const os = require('os');
-const { execSync } = require('child_process');
+const { execSync, execFileSync } = require('child_process');
+const crypto = require('crypto');
 const { GoogleAuth } = require('google-auth-library');
 const { BigQuery } = require('@google-cloud/bigquery');
 require('dotenv').config({ path: path.join(__dirname, '.env') });
@@ -26,8 +27,54 @@ const TUYA_ENV_FILE = path.join(CREDS_BASE, 'tuya.env');
 
 const DASHBOARD_USER = process.env.DASHBOARD_USER || '';
 const DASHBOARD_PASSWORD = process.env.DASHBOARD_PASSWORD || '';
+const AUTH_LIMIT_WINDOW_MS = 5 * 60 * 1000;
+const AUTH_LIMIT_MAX_FAILURES = 8;
+const authFailures = new Map();
+
+function clientIp(req) {
+  // Prefer the real socket peer. This box is reached directly (Tailscale / LAN) with no
+  // trusted reverse proxy, so a client-supplied X-Forwarded-For must NOT be trusted for the
+  // auth rate-limiter — otherwise an attacker could rotate the header to evade the lockout.
+  return String(req.socket?.remoteAddress || req.headers['x-forwarded-for'] || 'unknown').split(',')[0].trim();
+}
+
+// Constant-time credential comparison. Hashing first equalizes length so the comparison
+// itself doesn't leak the secret's length, and timingSafeEqual avoids per-character timing.
+function safeEqual(a, b) {
+  const ha = crypto.createHash('sha256').update(String(a ?? '')).digest();
+  const hb = crypto.createHash('sha256').update(String(b ?? '')).digest();
+  return crypto.timingSafeEqual(ha, hb);
+}
+
+function pruneAuthFailures(now) {
+  for (const [ip, entry] of authFailures.entries()) {
+    if (now - entry.firstAt > AUTH_LIMIT_WINDOW_MS) authFailures.delete(ip);
+  }
+}
+
+function recordAuthFailure(ip, now) {
+  const entry = authFailures.get(ip);
+  if (!entry || now - entry.firstAt > AUTH_LIMIT_WINDOW_MS) {
+    authFailures.set(ip, { count: 1, firstAt: now });
+    return;
+  }
+  entry.count += 1;
+}
+
+function isAuthLimited(ip, now) {
+  const entry = authFailures.get(ip);
+  return !!entry && now - entry.firstAt <= AUTH_LIMIT_WINDOW_MS && entry.count >= AUTH_LIMIT_MAX_FAILURES;
+}
 
 function requireDashboardAuth(req, res, next) {
+  const ip = clientIp(req);
+  const now = Date.now();
+  pruneAuthFailures(now);
+  if (isAuthLimited(ip, now)) {
+    res.setHeader('Retry-After', Math.ceil(AUTH_LIMIT_WINDOW_MS / 1000));
+    return res.status(429).send('Too many authentication attempts');
+  }
+
   if (!DASHBOARD_USER || !DASHBOARD_PASSWORD) {
     res.setHeader('WWW-Authenticate', 'Basic realm="FLAT06 Dashboard"');
     return res.status(401).send('Auth not configured — set DASHBOARD_USER and DASHBOARD_PASSWORD');
@@ -42,11 +89,13 @@ function requireDashboardAuth(req, res, next) {
     const user = decoded.slice(0, idx);
     const pass = decoded.slice(idx + 1);
 
-    if (user === DASHBOARD_USER && pass === DASHBOARD_PASSWORD) {
+    if (safeEqual(user, DASHBOARD_USER) && safeEqual(pass, DASHBOARD_PASSWORD)) {
+      authFailures.delete(ip);
       return next();
     }
   }
 
+  recordAuthFailure(ip, now);
   res.setHeader('WWW-Authenticate', 'Basic realm="FLAT06 Dashboard"');
   return res.status(401).send('Authentication required');
 }
@@ -67,7 +116,7 @@ function dashboardSecurityHeaders(req, res, next) {
 app.use(dashboardSecurityHeaders);
 
 function dashboardAccessLog(req, res, next) {
-  const ip = req.headers['x-forwarded-for'] || req.socket.remoteAddress || 'unknown';
+  const ip = clientIp(req);
   if (!req.path.startsWith('/style') && !req.path.startsWith('/app.js')) {
     console.log(`[dashboard] ${new Date().toISOString()} ${ip} ${req.method} ${req.path}`);
   }
@@ -242,20 +291,31 @@ function readConfiguredAgents() {
     const configPath = path.join(OPENCLAW_BASE, 'openclaw.json');
     const config = JSON.parse(fs.readFileSync(configPath, 'utf8'));
     const list = config.agents?.list || [];
+    // Real binding counts per agent (telegram/discord/whatsapp routes) — was previously hardcoded to 0.
+    const bindingCounts = {};
+    for (const b of (Array.isArray(config.bindings) ? config.bindings : [])) {
+      if (b && b.agentId) bindingCounts[b.agentId] = (bindingCounts[b.agentId] || 0) + 1;
+    }
     return list.map(agent => {
       const model = agent.model || null;
       const primaryModel = typeof model === 'string' ? model : (model?.primary || null);
       const fallbackModels = Array.isArray(model?.fallbacks) ? model.fallbacks : [];
+      // Display identity from openclaw.json identity blocks (name / theme / emoji) — used by the Office tab.
+      const identity = agent.identity || {};
       return {
         id: agent.id,
         name: agent.name || agent.id,
+        displayName: identity.name || agent.name || agent.id,
+        role: identity.theme || null,
+        icon: identity.emoji || null,
+        description: agent.description || null,
         workspace: agent.workspace || null,
         agentDir: agent.agentDir || null,
         runtime: agent.agentRuntime?.id || null,
         toolsProfile: agent.tools?.profile || null,
         primaryModel,
         fallbackModels,
-        bindingCount: 0,
+        bindingCount: bindingCounts[agent.id] || 0,
         isDefault: agent.id === 'main',
       };
     }).filter(agent => agent.id);
@@ -284,7 +344,8 @@ app.get('/api/agents', (req, res) => {
           sessionCount = sessions.length;
           for (const s of sessions) {
             if (!s) continue;
-            if (s.status === 'running' || s.status === 'busy') runningSessions += 1;
+            if ((s.status === 'running' || s.status === 'busy') &&
+                effectiveSessionStatus(s.status, s.updatedAt) !== 'stale') runningSessions += 1;
             if (s.updatedAt && (!lastActiveAt || s.updatedAt > lastActiveAt)) {
               lastActiveAt = s.updatedAt;
               recentModel = s.model || recentModel;
@@ -434,6 +495,7 @@ app.get('/api/openrouter', async (req, res) => {
     try {
       const keyResp = await fetch('https://openrouter.ai/api/v1/auth/key', {
         headers: { Authorization: `Bearer ${OPENROUTER_KEY}` },
+        signal: AbortSignal.timeout(10000),
       });
 
       const keyData = await keyResp.json().catch(() => ({}));
@@ -457,6 +519,7 @@ app.get('/api/openrouter', async (req, res) => {
     try {
       const creditsResp = await fetch('https://openrouter.ai/api/v1/credits', {
         headers: { Authorization: `Bearer ${OPENROUTER_KEY}` },
+        signal: AbortSignal.timeout(10000),
       });
 
       const creditsData = await creditsResp.json().catch(() => ({}));
@@ -777,10 +840,10 @@ function classifyEvent(entry) {
     return 'failover';
   }
 
-  if (/usage limit|rate_limit|cooldown|quota|weekly|429/i.test(msg) || reason === 'rate_limit') {
+  if (/usage limit|rate_limit|cooldown|quota|weekly|\b429\b/i.test(msg) || reason === 'rate_limit') {
     return 'quota';
   }
-  if (/billing|Key limit|credits|402|403/i.test(msg) || reason === 'billing') {
+  if (/billing|Key limit|credits|\b402\b|\b403\b/i.test(msg) || reason === 'billing') {
     return 'billing';
   }
   if (/timeout|overloaded|503|502/i.test(msg) || reason === 'overloaded') {
@@ -947,8 +1010,8 @@ function detectModelFailureKind(entry) {
   const msg = entry.message || '';
   const reason = p.reason || p.failoverReason || p.profileFailureReason || p.providerRuntimeFailureKind || '';
 
-  if (/usage limit|rate_limit|cooldown|quota|weekly|429/i.test(msg) || reason === 'rate_limit') return 'quota';
-  if (/billing|Key limit|credits|402|403/i.test(msg) || reason === 'billing') return 'billing';
+  if (/usage limit|rate_limit|cooldown|quota|weekly|\b429\b/i.test(msg) || reason === 'rate_limit') return 'quota';
+  if (/billing|Key limit|credits|\b402\b|\b403\b/i.test(msg) || reason === 'billing') return 'billing';
   if (/payloads=0|incomplete turn|assistant_error/i.test(msg)) return 'runtime';
   if (/timeout|overloaded|503|502/i.test(msg)) return 'provider';
   return 'error';
@@ -1254,7 +1317,7 @@ app.get('/api/openclaw/service-health', (req, res) => {
       const st = fs.statSync(logPath);
       recentWarnings = tailLines(logPath, 700)
         .map(parseLogLine)
-        .filter(e => /WARN|ERROR|rate_limit|cooldown|quota|payloads=0|assistant_error|failed|failover|Key limit|403|429/i.test(e.message))
+        .filter(e => /WARN|ERROR|rate_limit|cooldown|quota|payloads=0|assistant_error|failed|failover|Key limit|\b403\b|\b429\b/i.test(e.message))
         .slice(-20)
         .map(e => ({
           time: e.time,
@@ -1447,10 +1510,10 @@ function readLogWarningSummary() {
   try {
     const warnings = tailLines(logPath, 1200)
       .map(parseLogLine)
-      .filter(e => /WARN|ERROR|rate_limit|cooldown|quota|payloads=0|assistant_error|failed|failover|Key limit|403|429/i.test(e.message));
+      .filter(e => /WARN|ERROR|rate_limit|cooldown|quota|payloads=0|assistant_error|failed|failover|Key limit|\b403\b|\b429\b/i.test(e.message));
 
     result.warningCount = warnings.length;
-    result.quotaCount = warnings.filter(e => /rate_limit|cooldown|quota|usage limit|429/i.test(e.message)).length;
+    result.quotaCount = warnings.filter(e => /rate_limit|cooldown|quota|usage limit|\b429\b/i.test(e.message)).length;
     result.runtimeCount = warnings.filter(e => /payloads=0|assistant_error|incomplete turn/i.test(e.message)).length;
 
     const last = warnings[warnings.length - 1];
@@ -1723,7 +1786,7 @@ function readRecentReliabilityWarnings() {
     const isZapierMcpOperationalIssue = msg => {
       if (!/(zapier|mcp|failed to start server|fetch failed)/i.test(msg)) return false;
       if (isBenignZapierMention(msg)) return false;
-      return /failed|error|warn|timeout|timed out|denied|unauthorized|forbidden|unreachable|disconnect|invalid|ECONN|ENOTFOUND|ETIMEDOUT|401|403|429/i.test(msg);
+      return /failed|error|warn|timeout|timed out|denied|unauthorized|forbidden|unreachable|disconnect|invalid|ECONN|ENOTFOUND|ETIMEDOUT|\b401\b|\b403\b|\b429\b/i.test(msg);
     };
 
     const events = tailLines(logPath, 2200)
@@ -1737,7 +1800,7 @@ function readRecentReliabilityWarnings() {
         if (/aliases:guild|guild:OpenClaw/i.test(msg)) return false;
         if (/health.*websocket|gateway\/ws/i.test(msg)) return false;
         if (isBenignZapierMention(msg)) return false;
-        if (/^elevated command\s+(grep|rg).*(quota|rate-limit|rate_limit|usage limit|429)/i.test(msg)) return false;
+        if (/^elevated command\s+(grep|rg).*(quota|rate-limit|rate_limit|usage limit|\b429\b)/i.test(msg)) return false;
 
         // Prefer recent events for the reliability panel.
         if (e.time) {
@@ -2125,7 +2188,7 @@ function latestModelHealthLite() {
           const st = ['quota', 'billing'].includes(kind) ? 'blocked' : kind === 'runtime' ? 'broken' : 'warn';
           mark(ref, st, entry, kind);
         }
-      } else if (/payloads=0|assistant_error|incomplete turn|rate_limit|usage limit|Key limit|429|403/i.test(msg)) {
+      } else if (/payloads=0|assistant_error|incomplete turn|rate_limit|usage limit|Key limit|\b429\b|\b403\b/i.test(msg)) {
         const ref = normalizeModelRef(p.provider || p.sourceProvider, p.model || p.sourceModel);
         const kind = detectModelFailureKind(entry);
         const st = ['quota', 'billing'].includes(kind) ? 'blocked' : kind === 'runtime' ? 'broken' : 'warn';
@@ -2975,6 +3038,7 @@ app.get('/api/openclaw/alerts/status', (req, res) => {
 
 // --- MISSION CONTROL API ---
 const TASKS_FILE = '/home/flat06/.openclaw/workspace/03 Projects/Mission Control/data/tasks.json';
+const TASK_RUNS_DB = path.join(OPENCLAW_BASE, 'tasks/runs.sqlite');
 const PROJECTS_FILE = '/home/flat06/.openclaw/workspace/03 Projects/Mission Control/data/projects.json';
 const WORKSPACE_BASE = '/home/flat06/.openclaw/workspace';
 const MEMORY_INDEX_FILE = path.join(WORKSPACE_BASE, 'MEMORY.md');
@@ -2987,6 +3051,263 @@ const DOCS_DIRS = [
   { dir: path.join(WORKSPACE_BASE, '06 SOPs'), label: 'SOPs' },
   { dir: WORKSPACE_BASE, label: 'Workspace', flat: true },
 ];
+
+function atomicWriteFile(filePath, content, options) {
+  const dir = path.dirname(filePath);
+  const tmpPath = path.join(dir, `.${path.basename(filePath)}.tmp-${process.pid}-${Date.now()}-${Math.random().toString(16).slice(2)}`);
+  fs.writeFileSync(tmpPath, content, options);
+  fs.renameSync(tmpPath, filePath);
+}
+
+function atomicWriteJson(filePath, data) {
+  atomicWriteFile(filePath, JSON.stringify(data, null, 2) + '\n', { encoding: 'utf8', mode: 0o600 });
+}
+
+function isInsideBase(candidate, baseDir) {
+  return candidate === baseDir || candidate.startsWith(baseDir + path.sep);
+}
+
+function resolveWorkspaceFile(filePath, { mustExist = true } = {}) {
+  if (typeof filePath !== 'string' || !filePath.trim()) {
+    const err = new Error('Missing path');
+    err.statusCode = 400;
+    throw err;
+  }
+  if (path.isAbsolute(filePath) || filePath.includes(0)) {
+    const err = new Error('Access denied');
+    err.statusCode = 403;
+    throw err;
+  }
+
+  let fullPath;
+  if (filePath.startsWith('memory/')) {
+    fullPath = path.join(MEMORY_DIR, filePath.slice('memory/'.length));
+  } else if (filePath === 'MEMORY.md') {
+    fullPath = MEMORY_INDEX_FILE;
+  } else if (filePath.startsWith('docs/')) {
+    fullPath = path.join(WORKSPACE_BASE, filePath);
+  } else {
+    fullPath = path.join(WORKSPACE_BASE, filePath);
+  }
+
+  const baseDir = path.resolve(WORKSPACE_BASE);
+  fullPath = path.resolve(fullPath);
+  if (!isInsideBase(fullPath, baseDir)) {
+    const err = new Error('Access denied');
+    err.statusCode = 403;
+    throw err;
+  }
+
+  if (fs.existsSync(fullPath)) {
+    const realPath = fs.realpathSync(fullPath);
+    if (!isInsideBase(realPath, baseDir)) {
+      const err = new Error('Access denied');
+      err.statusCode = 403;
+      throw err;
+    }
+  } else if (mustExist) {
+    const err = new Error('File not found');
+    err.statusCode = 404;
+    throw err;
+  }
+
+  return fullPath;
+}
+
+function textField(value, fallback = '', max = 500) {
+  if (value == null) return fallback;
+  if (typeof value !== 'string') return null;
+  return value.trim().slice(0, max);
+}
+
+function validateTaskList(tasks) {
+  if (!Array.isArray(tasks)) return 'Request body must be an array of tasks';
+  if (tasks.length > 500) return 'Too many tasks';
+  const ids = new Set();
+  for (let i = 0; i < tasks.length; i++) {
+    const t = tasks[i];
+    if (!t || typeof t !== 'object' || Array.isArray(t)) return `Task at index ${i} is not an object`;
+    if (typeof t.id !== 'string' || !t.id.trim() || t.id.length > 120) return `Task at index ${i} missing valid string id`;
+    if (ids.has(t.id)) return `Duplicate task id ${t.id}`;
+    ids.add(t.id);
+    if (typeof t.title !== 'string' || !t.title.trim() || t.title.length > 240) return `Task ${t.id} missing valid title`;
+    if (typeof t.status !== 'string' || !TASK_STATUSES.has(t.status)) return `Task ${t.id} has invalid status "${t.status}"`;
+    if (t.assignee != null && (typeof t.assignee !== 'string' || t.assignee.length > 120)) return `Task ${t.id} assignee must be short string`;
+    if (t.description != null && (typeof t.description !== 'string' || t.description.length > 2000)) return `Task ${t.id} description is too long`;
+  }
+  return null;
+}
+
+function validateFeedbackEntry(body) {
+  if (!body || typeof body !== 'object' || Array.isArray(body)) return null;
+  const type = textField(body.type, 'note', 24);
+  if (!['bug', 'idea', 'note', 'praise'].includes(type)) return null;
+  const subject = textField(body.subject, '', 180);
+  if (!subject) return null;
+  const notes = textField(body.notes, '', 2000);
+  if (notes === null) return null;
+  const status = ['open', 'resolved'].includes(body.status) ? body.status : 'open';
+  return {
+    // Preserve id/date on re-validation (used by /replace) so editing/deleting one entry
+    // doesn't regenerate ids or reset every other entry's date to now.
+    id: textField(body.id, '', 64) || crypto.randomUUID(),
+    type, subject, notes, status,
+    date: textField(body.date, '', 40) || new Date().toISOString(),
+  };
+}
+
+function validateFeedbackData(body) {
+  if (!body || typeof body !== 'object' || !Array.isArray(body.entries) || body.entries.length > 500) return null;
+  const entries = body.entries.map(validateFeedbackEntry);
+  if (entries.some(v => !v)) return null;
+  return { entries };
+}
+
+function validatePersonEntry(body) {
+  if (!body || typeof body !== 'object' || Array.isArray(body)) return null;
+  const name = textField(body.name, '', 120);
+  if (!name) return null;
+  return {
+    id: textField(body.id, `person-${Date.now()}`, 120) || `person-${Date.now()}`,
+    name,
+    role: textField(body.role, '', 160) || '',
+    org: textField(body.org, '', 160) || '',
+    channel: textField(body.channel, '', 80) || '',
+    contact: textField(body.contact, '', 180) || '',
+    tags: Array.isArray(body.tags) ? body.tags.map(t => textField(t, '', 40)).filter(Boolean).slice(0, 12) : [],
+    notes: textField(body.notes, '', 2000) || '',
+    icon: textField(body.icon, 'person', 24) || 'person',
+    color: /^#[0-9a-f]{6}$/i.test(body.color || '') ? body.color : '#94a3b8',
+  };
+}
+
+function validatePeopleData(body) {
+  if (!body || typeof body !== 'object' || !Array.isArray(body.contacts) || body.contacts.length > 500) return null;
+  const contacts = body.contacts.map(validatePersonEntry);
+  if (contacts.some(v => !v)) return null;
+  return { contacts };
+}
+
+
+function readManualTasks() {
+  if (!fs.existsSync(TASKS_FILE)) return [];
+  const data = JSON.parse(fs.readFileSync(TASKS_FILE, 'utf8'));
+  return Array.isArray(data) ? data : [];
+}
+
+function taskIso(ms) {
+  return Number.isFinite(ms) && ms > 0 ? new Date(ms).toISOString() : null;
+}
+
+function compactText(value, max = 220) {
+  return String(value || '').replace(/\s+/g, ' ').trim().slice(0, max);
+}
+
+function taskRunBoardStatus(status, error) {
+  const s = String(status || '').toLowerCase();
+  if (['succeeded', 'success', 'completed', 'complete', 'done', 'closed'].includes(s)) return 'Done';
+  if (['running', 'busy', 'started', 'in_progress', 'active'].includes(s)) return 'In Progress';
+  if (['blocked', 'waiting', 'pending', 'queued', 'paused'].includes(s) || error) return 'Review';
+  if (['failed', 'error', 'cancelled', 'canceled', 'aborted'].includes(s)) return 'Review';
+  return 'Backlog';
+}
+
+function readTaskRunRows() {
+  if (!fs.existsSync(TASK_RUNS_DB)) return [];
+  const query = [
+    'SELECT task_id, runtime, task_kind, requester_session_key, owner_key, child_session_key,',
+    '       agent_id, label, task, status, delivery_status, created_at, started_at,',
+    '       ended_at, last_event_at, error, progress_summary, terminal_summary,',
+    '       terminal_outcome',
+    'FROM task_runs',
+    "WHERE COALESCE(last_event_at, started_at, created_at) >= strftime('%s','now','-14 days') * 1000",
+    "   OR status IN ('running','busy','pending','queued','started')",
+    'ORDER BY COALESCE(last_event_at, started_at, created_at) DESC',
+    'LIMIT 120',
+  ].join(' ');
+  try {
+    const out = execFileSync('sqlite3', ['-json', TASK_RUNS_DB, query], {
+      encoding: 'utf8', timeout: 2500, maxBuffer: 1024 * 1024,
+    });
+    return out.trim() ? JSON.parse(out) : [];
+  } catch (e) {
+    return [{ task_id: 'task-runs-error', runtime: 'openclaw', status: 'error', label: 'Task run database unavailable', task: e.message, error: e.message, created_at: Date.now(), last_event_at: Date.now() }];
+  }
+}
+
+function taskRunTitle(row) {
+  const label = compactText(row.label, 120);
+  if (label) return label;
+  return compactText(String(row.task || '').split('\n')[0], 120) || row.task_id;
+}
+
+function manualTaskCard(task) {
+  const status = TASK_STATUSES.has(task.status) ? task.status : 'Backlog';
+  return {
+    ...task,
+    status,
+    source: 'manual',
+    sourceLabel: 'Manual',
+    runtime: null,
+    taskName: task.title,
+    draggable: true,
+  };
+}
+
+function taskRunCard(row) {
+  const updatedMs = row.last_event_at || row.ended_at || row.started_at || row.created_at || null;
+  const summary = compactText(row.progress_summary || row.terminal_summary || row.error || row.task, 260);
+  return {
+    id: 'run-' + row.task_id,
+    title: taskRunTitle(row),
+    description: summary,
+    status: taskRunBoardStatus(row.status, row.error),
+    assignee: row.agent_id || 'OpenClaw',
+    source: 'openclaw',
+    sourceLabel: row.task_kind ? 'OpenClaw ' + row.task_kind : 'OpenClaw run',
+    runtime: row.runtime || null,
+    taskName: row.label || null,
+    rawStatus: row.status || null,
+    deliveryStatus: row.delivery_status || null,
+    createdAt: taskIso(row.created_at),
+    startedAt: taskIso(row.started_at),
+    updatedAt: taskIso(updatedMs),
+    endedAt: taskIso(row.ended_at),
+    sessionKey: row.child_session_key || row.owner_key || row.requester_session_key || null,
+    terminalOutcome: row.terminal_outcome || null,
+    draggable: false,
+  };
+}
+
+function buildTaskBoard() {
+  const manualTasks = readManualTasks().map(manualTaskCard);
+  const runTasks = readTaskRunRows().map(taskRunCard);
+  return {
+    updatedAt: new Date().toISOString(),
+    columns: [
+      { status: 'Backlog', label: 'Inbox / Backlog' },
+      { status: 'In Progress', label: 'Active / In Progress' },
+      { status: 'Review', label: 'Waiting / Blocked' },
+      { status: 'Done', label: 'Done / Closed' },
+    ],
+    tasks: [...runTasks, ...manualTasks],
+    sources: {
+      openclawRuns: runTasks.length,
+      manual: manualTasks.length,
+      taskRunsDb: TASK_RUNS_DB,
+      manualFile: TASKS_FILE,
+    },
+    limitations: 'OpenClaw task runs and recent session metadata are local sources; informal requests that never create a task run appear only as sessions/activity.',
+  };
+}
+
+app.get('/api/mc/task-board', requireDashboardAuth, (req, res) => {
+  try {
+    res.json(buildTaskBoard());
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
 
 app.get('/api/mc/tasks', requireDashboardAuth, (req, res) => {
   try {
@@ -3002,30 +3323,12 @@ app.get('/api/mc/tasks', requireDashboardAuth, (req, res) => {
 
 const TASK_STATUSES = new Set(['Backlog', 'In Progress', 'Review', 'Done']);
 
-app.post('/api/mc/tasks', requireDashboardAuth, express.json(), (req, res) => {
+app.post('/api/mc/tasks', requireDashboardAuth, express.json({ limit: '1mb' }), (req, res) => {
   try {
-    if (!Array.isArray(req.body)) {
-      return res.status(400).json({ error: 'Request body must be an array of tasks' });
-    }
-    for (let i = 0; i < req.body.length; i++) {
-      const t = req.body[i];
-      if (!t || typeof t !== 'object') {
-        return res.status(400).json({ error: `Task at index ${i} is not an object` });
-      }
-      if (typeof t.id !== 'string' || !t.id) {
-        return res.status(400).json({ error: `Task at index ${i} missing string id` });
-      }
-      if (typeof t.title !== 'string' || !t.title) {
-        return res.status(400).json({ error: `Task ${t.id} missing string title` });
-      }
-      if (typeof t.status !== 'string' || !TASK_STATUSES.has(t.status)) {
-        return res.status(400).json({ error: `Task ${t.id} has invalid status "${t.status}"` });
-      }
-      if (t.assignee != null && typeof t.assignee !== 'string') {
-        return res.status(400).json({ error: `Task ${t.id} assignee must be string` });
-      }
-    }
-    fs.writeFileSync(TASKS_FILE, JSON.stringify(req.body, null, 2));
+    const error = validateTaskList(req.body);
+    if (error) return res.status(400).json({ error });
+    fs.mkdirSync(path.dirname(TASKS_FILE), { recursive: true, mode: 0o700 });
+    atomicWriteJson(TASKS_FILE, req.body);
     res.json({ success: true });
   } catch (err) {
     res.status(500).json({ error: err.message });
@@ -3164,9 +3467,12 @@ app.get('/api/mc/projects', requireDashboardAuth, (req, res) => {
   }
 });
 
-app.post('/api/mc/projects', requireDashboardAuth, express.json(), (req, res) => {
+app.post('/api/mc/projects', requireDashboardAuth, express.json({ limit: '1mb' }), (req, res) => {
   try {
-    fs.writeFileSync(PROJECTS_FILE, JSON.stringify(req.body, null, 2));
+    if (req.body === null || typeof req.body !== 'object') {
+      return res.status(400).json({ error: 'Body must be a JSON object or array' });
+    }
+    atomicWriteJson(PROJECTS_FILE, req.body);
     res.json({ success: true });
   } catch (err) {
     res.status(500).json({ error: err.message });
@@ -3448,7 +3754,9 @@ function getAgentLiveStats(agentId) {
     const model = latest?.model || null;
     const lastActiveMs = latest?.updatedAt || null;
     const latestEff = latest ? effectiveSessionStatus(latest.status, latest.updatedAt) : null;
-    const status = running.length > 0 ? 'running' : (latestEff === 'done' ? 'idle' : latestEff || 'idle');
+    // OpenClaw session statuses: 'running', 'busy', 'idle', 'error', 'stale' — not 'done'.
+    // The 'done' branch was dead code; fold it into the standard idle fallback.
+    const status = running.length > 0 ? 'running' : (latestEff === 'idle' || latestEff === 'done' ? 'idle' : latestEff || 'idle');
     return {
       totalSessions: entries.length,
       runningSessions: running.length,
@@ -3462,91 +3770,167 @@ function getAgentLiveStats(agentId) {
 
 app.get('/api/mc/team', requireDashboardAuth, (req, res) => {
   try {
-    const agentsFile = path.join(WORKSPACE_BASE, '03 Projects/Mission Control/data/agents.json');
-    const base = fs.existsSync(agentsFile)
-      ? JSON.parse(fs.readFileSync(agentsFile, 'utf8'))
-      : { missionStatement: '', agents: [] };
-
-    // Merge live session stats into each defined agent
-    const knownIds = new Set();
-    const agents = (base.agents || []).map(agent => {
-      const live = getAgentLiveStats(agent.agentId || agent.id || 'main');
-      knownIds.add(agent.agentId || agent.id || 'main');
-      return { ...agent, ...(live || {}), status: live?.status || agent.status };
-    });
-
-    // Auto-discover additional agent dirs not already in the roster
-    const agentsDir = path.join(OPENCLAW_BASE, 'agents');
-    if (fs.existsSync(agentsDir)) {
-      for (const entry of fs.readdirSync(agentsDir, { withFileTypes: true })) {
-        if (!entry.isDirectory() || knownIds.has(entry.name)) continue;
-        if (entry.name.includes('ARCHIVED') || entry.name.includes('test')) continue;
-        const live = getAgentLiveStats(entry.name);
-        if (!live) continue;
-        agents.push({
-          id: entry.name,
-          agentId: entry.name,
-          name: entry.name.charAt(0).toUpperCase() + entry.name.slice(1),
-          role: entry.name === 'automation' ? 'Cron Scheduler' : 'Agent',
-          description: entry.name === 'automation'
-            ? 'Runs scheduled cron tasks including daily reviews, market briefs, and maintenance jobs.'
-            : `Agent process: ${entry.name}`,
-          icon: entry.name === 'automation' ? '⏰' : '🤖',
-          color: entry.name === 'automation' ? '#a78bfa' : '#94a3b8',
-          skills: entry.name === 'automation' ? ['cron', 'scheduling', 'daily-review'] : [],
-          ...live,
-        });
-      }
+    // Source of truth is openclaw.json (via readConfiguredAgents): identities, models and binding
+    // counts come from there, so the Office tab can never drift from the live agent config or silently
+    // drop a newly-added agent. A legacy roster file, IF present, only supplies the mission statement
+    // and optional per-agent display overrides (name/role/icon/color/skills) — it is no longer required.
+    const rosterFile = path.join(WORKSPACE_BASE, '03 Projects/Mission Control/data/agents.json');
+    let roster = { missionStatement: '', agents: [] };
+    try {
+      if (fs.existsSync(rosterFile)) roster = JSON.parse(fs.readFileSync(rosterFile, 'utf8')) || roster;
+    } catch {}
+    const overrides = {};
+    for (const a of (roster.agents || [])) {
+      const id = a && (a.agentId || a.id);
+      if (id) overrides[id] = a;
     }
 
-    res.json({ missionStatement: base.missionStatement || '', agents });
+    const DEFAULT_MISSION = 'OpenClaw Mission Control: Local when possible. Cloud when powerful. Always under my control.';
+    const COLORS = { main: '#f59e0b', automation: '#a78bfa' };
+
+    const agents = readConfiguredAgents().map(cfg => {
+      const ov = overrides[cfg.id] || {};
+      const live = getAgentLiveStats(cfg.id) || {};
+      const isMain = cfg.id === 'main';
+      return {
+        id: cfg.id,
+        agentId: cfg.id,
+        // main has no identity block in config; surface its known role rather than a generic fallback.
+        name: ov.name || cfg.displayName || (isMain ? 'ClawPrime' : cfg.name),
+        role: ov.role || cfg.role || (isMain ? 'Chief Agent' : 'Agent'),
+        description: ov.description || cfg.description || '',
+        icon: ov.icon || cfg.icon || (isMain ? '⚡' : '🤖'),
+        color: ov.color || COLORS[cfg.id] || '#94a3b8',
+        skills: Array.isArray(ov.skills) ? ov.skills : [],
+        primaryModel: cfg.primaryModel,
+        bindingCount: cfg.bindingCount,
+        totalSessions: live.totalSessions || 0,
+        runningSessions: live.runningSessions || 0,
+        status: live.status || 'idle',
+        model: live.model || (cfg.primaryModel ? cfg.primaryModel.split('/').pop() : null),
+        lastActiveMs: live.lastActiveMs || null,
+        lastActive: live.lastActive || null,
+      };
+    });
+
+    res.json({ missionStatement: roster.missionStatement || DEFAULT_MISSION, agents });
   } catch (err) {
     res.status(500).json({ error: err.message });
+  }
+});
+
+// --- Content File Explorer ---
+const MC_FS_ROOT = process.env.MISSION_CONTROL_FILE_ROOT || '/home/flat06';
+const MC_FS_MAX_EDIT_BYTES = 1024 * 1024;
+const MC_FS_BLOCKED_PREFIXES = ['/proc', '/sys', '/dev', '/run', '/boot', '/mnt', '/media'];
+
+function resolveMcFsPath(rawPath) {
+  // NOTE: intentionally NOT confined to MC_FS_ROOT — the Content tab is meant to browse/read/edit
+  // Markdown anywhere on the host for convenience (owner's explicit choice). The system-prefix
+  // blocklist below is the only guard. This relies on dashboard Basic-auth for access control.
+  const input = typeof rawPath === 'string' && rawPath.trim() ? rawPath.trim() : MC_FS_ROOT;
+  const resolved = path.resolve(input);
+  if (!resolved.startsWith('/')) {
+    const err = new Error('Invalid path');
+    err.statusCode = 400;
+    throw err;
+  }
+  if (MC_FS_BLOCKED_PREFIXES.some(prefix => resolved === prefix || resolved.startsWith(prefix + path.sep))) {
+    const err = new Error('Path is not allowed');
+    err.statusCode = 403;
+    throw err;
+  }
+  return resolved;
+}
+
+function isEditableMarkdownPath(filePath) {
+  return /\.(md|markdown)$/i.test(filePath);
+}
+
+function mcFsKind(dirent, fullPath) {
+  if (dirent.isDirectory()) return 'folder';
+  if (dirent.isSymbolicLink()) return 'link';
+  if (dirent.isFile()) return 'file';
+  try {
+    const stat = fs.statSync(fullPath);
+    if (stat.isDirectory()) return 'folder';
+    if (stat.isFile()) return 'file';
+  } catch {}
+  return 'other';
+}
+
+app.get('/api/mc/fs/list', requireDashboardAuth, (req, res) => {
+  try {
+    const target = resolveMcFsPath(req.query.path);
+    const stat = fs.statSync(target);
+    if (!stat.isDirectory()) return res.status(400).json({ error: 'Path is not a directory' });
+    const entries = fs.readdirSync(target, { withFileTypes: true })
+      .filter(e => !e.name.startsWith('.Trash'))
+      .map(e => {
+        const fullPath = path.join(target, e.name);
+        let itemStat = null;
+        try { itemStat = fs.statSync(fullPath); } catch {}
+        const type = mcFsKind(e, fullPath);
+        return {
+          name: e.name,
+          path: fullPath,
+          type,
+          size: itemStat ? itemStat.size : null,
+          updatedAt: itemStat ? itemStat.mtime.toISOString() : null,
+          editable: type === 'file' && isEditableMarkdownPath(fullPath),
+        };
+      })
+      .sort((a, b) => {
+        if (a.type === 'folder' && b.type !== 'folder') return -1;
+        if (a.type !== 'folder' && b.type === 'folder') return 1;
+        return a.name.localeCompare(b.name, undefined, { sensitivity: 'base' });
+      });
+    res.json({ path: target, parent: path.dirname(target), root: MC_FS_ROOT, entries });
+  } catch (err) {
+    res.status(err.statusCode || 500).json({ error: err.message });
+  }
+});
+
+app.get('/api/mc/fs/read', requireDashboardAuth, (req, res) => {
+  try {
+    const target = resolveMcFsPath(req.query.path);
+    if (!isEditableMarkdownPath(target)) return res.status(400).json({ error: 'Only Markdown files are editable here' });
+    const stat = fs.statSync(target);
+    if (!stat.isFile()) return res.status(400).json({ error: 'Path is not a file' });
+    if (stat.size > MC_FS_MAX_EDIT_BYTES) return res.status(413).json({ error: 'File is larger than 1 MB' });
+    res.json({ path: target, name: path.basename(target), content: fs.readFileSync(target, 'utf8'), updatedAt: stat.mtime.toISOString(), size: stat.size });
+  } catch (err) {
+    res.status(err.statusCode || 500).json({ error: err.message });
+  }
+});
+
+app.put('/api/mc/fs/write', requireDashboardAuth, express.json({ limit: '2mb' }), (req, res) => {
+  try {
+    const target = resolveMcFsPath(req.body?.path);
+    const content = req.body?.content;
+    if (!isEditableMarkdownPath(target)) return res.status(400).json({ error: 'Only Markdown files can be saved' });
+    if (typeof content !== 'string') return res.status(400).json({ error: 'Content must be text' });
+    if (Buffer.byteLength(content, 'utf8') > MC_FS_MAX_EDIT_BYTES) return res.status(413).json({ error: 'File is larger than 1 MB' });
+    const stat = fs.statSync(target);
+    if (!stat.isFile()) return res.status(400).json({ error: 'Path is not a file' });
+    const backup = target + '.bak-mission-control-' + new Date().toISOString().replace(/[-:TZ.]/g, '').slice(0, 14);
+    fs.copyFileSync(target, backup, fs.constants.COPYFILE_EXCL);
+    atomicWriteFile(target, content, { encoding: 'utf8', mode: stat.mode & 0o777 });
+    const nextStat = fs.statSync(target);
+    res.json({ success: true, path: target, backup, updatedAt: nextStat.mtime.toISOString(), bytes: nextStat.size });
+  } catch (err) {
+    res.status(err.statusCode || 500).json({ error: err.message });
   }
 });
 
 // --- File Content ---
 app.get('/api/mc/file', requireDashboardAuth, (req, res) => {
   try {
-    const filePath = req.query.path;
-    if (!filePath) {
-      return res.status(400).json({ error: 'Missing path parameter' });
-    }
-
-    let fullPath;
-    if (filePath.startsWith('memory/')) {
-      fullPath = path.join(MEMORY_DIR, filePath.replace('memory/', ''));
-    } else if (filePath === 'MEMORY.md') {
-      fullPath = MEMORY_INDEX_FILE;
-    } else if (filePath.startsWith('docs/')) {
-      fullPath = path.join(WORKSPACE_BASE, filePath);
-    } else {
-      fullPath = path.join(WORKSPACE_BASE, filePath);
-    }
-
-    fullPath = path.resolve(fullPath);
-    const baseDir = path.resolve(WORKSPACE_BASE);
-    if (!fullPath.startsWith(baseDir)) {
-      return res.status(403).json({ error: 'Access denied' });
-    }
-
-    try {
-      const realPath = fs.realpathSync(fullPath);
-      if (!realPath.startsWith(baseDir)) {
-        return res.status(403).json({ error: 'Access denied' });
-      }
-    } catch {
-      return res.status(404).json({ error: 'File not found' });
-    }
-
-    if (!fs.existsSync(fullPath)) {
-      return res.status(404).json({ error: 'File not found' });
-    }
-
+    const fullPath = resolveWorkspaceFile(req.query.path, { mustExist: true });
     const content = fs.readFileSync(fullPath, 'utf8');
     res.json({ content });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    res.status(err.statusCode || 500).json({ error: err.message });
   }
 });
 
@@ -3554,55 +3938,29 @@ app.post('/api/mc/file', requireDashboardAuth, express.json({ limit: '5mb' }), (
   try {
     const filePath = req.body?.path;
     const content = req.body?.content;
-    if (typeof filePath !== 'string' || !filePath) {
-      return res.status(400).json({ error: 'Missing path' });
-    }
     if (typeof content !== 'string') {
       return res.status(400).json({ error: 'Content must be a string' });
     }
-    if (!/\.md$/i.test(filePath)) {
+    if (typeof filePath !== 'string' || !/\.md$/i.test(filePath)) {
       return res.status(400).json({ error: 'Only .md files can be edited' });
     }
 
-    let fullPath;
-    if (filePath.startsWith('memory/')) {
-      fullPath = path.join(MEMORY_DIR, filePath.replace('memory/', ''));
-    } else if (filePath === 'MEMORY.md') {
-      fullPath = MEMORY_INDEX_FILE;
-    } else if (filePath.startsWith('docs/')) {
-      fullPath = path.join(WORKSPACE_BASE, filePath);
-    } else {
-      fullPath = path.join(WORKSPACE_BASE, filePath);
-    }
-
-    fullPath = path.resolve(fullPath);
-    const baseDir = path.resolve(WORKSPACE_BASE);
-    if (!fullPath.startsWith(baseDir)) {
-      return res.status(403).json({ error: 'Access denied' });
-    }
-    // If the file already exists, follow symlinks and re-check
-    if (fs.existsSync(fullPath)) {
-      try {
-        const realPath = fs.realpathSync(fullPath);
-        if (!realPath.startsWith(baseDir)) {
-          return res.status(403).json({ error: 'Access denied' });
-        }
-      } catch {
-        return res.status(500).json({ error: 'Path resolution failed' });
-      }
-    }
-    if (!fs.existsSync(path.dirname(fullPath))) {
+    const fullPath = resolveWorkspaceFile(filePath, { mustExist: false });
+    const parent = path.dirname(fullPath);
+    if (!fs.existsSync(parent)) {
       return res.status(404).json({ error: 'Parent directory does not exist' });
     }
+    const parentReal = fs.realpathSync(parent);
+    const baseDir = path.resolve(WORKSPACE_BASE);
+    if (!isInsideBase(parentReal, baseDir)) {
+      return res.status(403).json({ error: 'Access denied' });
+    }
 
-    // Atomic write: tmp + rename
-    const tmpPath = `${fullPath}.tmp-${process.pid}-${Date.now()}`;
-    fs.writeFileSync(tmpPath, content, 'utf8');
-    fs.renameSync(tmpPath, fullPath);
+    atomicWriteFile(fullPath, content, { encoding: 'utf8', mode: 0o600 });
     const stat = fs.statSync(fullPath);
     res.json({ success: true, updatedAt: stat.mtime.toISOString(), bytes: stat.size });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    res.status(err.statusCode || 500).json({ error: err.message });
   }
 });
 
@@ -3780,21 +4138,26 @@ app.get('/api/mc/feedback', requireDashboardAuth, (req, res) => {
   }
 });
 
-app.post('/api/mc/feedback', requireDashboardAuth, express.json(), (req, res) => {
+app.post('/api/mc/feedback', requireDashboardAuth, express.json({ limit: '512kb' }), (req, res) => {
   try {
+    const entry = validateFeedbackEntry(req.body);
+    if (!entry) return res.status(400).json({ error: 'Invalid feedback entry' });
     let data = { entries: [] };
     if (fs.existsSync(FEEDBACK_FILE)) data = JSON.parse(fs.readFileSync(FEEDBACK_FILE, 'utf8'));
-    data.entries.unshift(req.body);
-    fs.writeFileSync(FEEDBACK_FILE, JSON.stringify(data, null, 2));
+    data.entries = Array.isArray(data.entries) ? data.entries : [];
+    data.entries.unshift(entry);
+    atomicWriteJson(FEEDBACK_FILE, data);
     res.json({ success: true });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
 });
 
-app.post('/api/mc/feedback/replace', requireDashboardAuth, express.json(), (req, res) => {
+app.post('/api/mc/feedback/replace', requireDashboardAuth, express.json({ limit: '512kb' }), (req, res) => {
   try {
-    fs.writeFileSync(FEEDBACK_FILE, JSON.stringify(req.body, null, 2));
+    const data = validateFeedbackData(req.body);
+    if (!data) return res.status(400).json({ error: 'Invalid feedback data' });
+    atomicWriteJson(FEEDBACK_FILE, data);
     res.json({ success: true });
   } catch (err) {
     res.status(500).json({ error: err.message });
@@ -3809,18 +4172,23 @@ app.get('/api/mc/people', requireDashboardAuth, (req, res) => {
   } catch (err) { res.status(500).json({ error: err.message }); }
 });
 
-app.post('/api/mc/people', requireDashboardAuth, express.json(), (req, res) => {
+app.post('/api/mc/people', requireDashboardAuth, express.json({ limit: '512kb' }), (req, res) => {
   try {
+    const entry = validatePersonEntry(req.body);
+    if (!entry) return res.status(400).json({ error: 'Invalid contact entry' });
     const data = fs.existsSync(PEOPLE_FILE) ? JSON.parse(fs.readFileSync(PEOPLE_FILE, 'utf8')) : { contacts: [] };
-    data.contacts.push(req.body);
-    fs.writeFileSync(PEOPLE_FILE, JSON.stringify(data, null, 2));
+    data.contacts = Array.isArray(data.contacts) ? data.contacts : [];
+    data.contacts.push(entry);
+    atomicWriteJson(PEOPLE_FILE, data);
     res.json({ success: true });
   } catch (err) { res.status(500).json({ error: err.message }); }
 });
 
-app.post('/api/mc/people/replace', requireDashboardAuth, express.json(), (req, res) => {
+app.post('/api/mc/people/replace', requireDashboardAuth, express.json({ limit: '512kb' }), (req, res) => {
   try {
-    fs.writeFileSync(PEOPLE_FILE, JSON.stringify(req.body, null, 2));
+    const data = validatePeopleData(req.body);
+    if (!data) return res.status(400).json({ error: 'Invalid people data' });
+    atomicWriteJson(PEOPLE_FILE, data);
     res.json({ success: true });
   } catch (err) { res.status(500).json({ error: err.message }); }
 });
@@ -3847,7 +4215,7 @@ app.get('/api/system-health', (req, res) => {
 
     // PC Health: Disk Space
     try {
-      const output = execSync('df -B1 / 2>/dev/null | tail -1').toString().trim();
+      const output = execSync('df -B1 / 2>/dev/null | tail -1', { timeout: 3000 }).toString().trim();
       const parts = output.split(/\s+/);
       if (parts.length >= 4) {
         const total = parseInt(parts[1]);
@@ -3951,7 +4319,8 @@ app.get('/api/mc/approvals', requireDashboardAuth, (req, res) => {
         type: 'Channel Approver',
         title: 'Discord Exec Approvals',
         status: 'Active',
-        details: `Target: ${cfg.channels.discord.execApprovals.target} | Approvers: ${cfg.channels.discord.execApprovals.approvers.length}`
+        details: `Target: ${cfg.channels.discord.execApprovals.target} | Approvers: ${cfg.channels.discord.execApprovals.approvers.length}`,
+        approvers: (cfg.channels.discord.execApprovals.approvers || []).map(String),
       });
     }
 
@@ -3964,7 +4333,11 @@ app.get('/api/mc/approvals', requireDashboardAuth, (req, res) => {
         type: 'Tool Policy',
         title: 'Elevated Exec Tools',
         status: 'Active',
-        details: `Allowed senders: ${tgLength} Telegram, ${dcLength} Discord`
+        details: `Allowed senders: ${tgLength} Telegram, ${dcLength} Discord`,
+        approvers: [
+          ...(cfg.tools.elevated.allowFrom?.telegram || []).map(x => `TG ${x}`),
+          ...(cfg.tools.elevated.allowFrom?.discord || []).map(x => `DC ${x}`),
+        ],
       });
     }
 
@@ -3975,7 +4348,8 @@ app.get('/api/mc/approvals', requireDashboardAuth, (req, res) => {
         type: 'Host Policy',
         title: 'Local Exec Policies',
         status: 'Active',
-        details: `Agents explicitly configured: ${Object.keys(localApprovals.agents || {}).length}`
+        details: `Agents explicitly configured: ${Object.keys(localApprovals.agents || {}).length}`,
+        approvers: Object.keys(localApprovals.agents || {}),
       });
     }
 
@@ -4023,26 +4397,69 @@ app.get('/api/system', requireDashboardAuth, async (req, res) => {
     const configPath = require('path').join(require('os').homedir(), '.openclaw/openclaw.json');
     const cfg = JSON.parse(require('fs').readFileSync(configPath, 'utf8'));
     
-    // Mock channels status structure
+    // Build channels status from config.
+    // We cannot determine live process state without the openclaw gateway API,
+    // so we mark a channel as "running" only when it is enabled in config AND
+    // the gateway RPC is reachable (implying the gateway — and its channels — are up).
+    // If gateway RPC is not available we expose configured=true but running=false
+    // to avoid false-positive UP badges.
+    const gatewayRpcOk = !!(gatewayRaw?.rpc?.ok);
     if (cfg.channels) {
       channelRaw = { channels: {}, channelLabels: {} };
       for (const [id, ch] of Object.entries(cfg.channels)) {
-        channelRaw.channels[id] = { configured: ch.enabled !== false, running: ch.enabled !== false };
+        const isEnabled = ch.enabled !== false;
+        channelRaw.channels[id] = {
+          configured: isEnabled,
+          // Only report running when gateway RPC is reachable; otherwise we
+          // cannot confirm the channel process is actually alive.
+          running: isEnabled && gatewayRpcOk,
+          liveCheckSource: gatewayRpcOk ? 'gateway-rpc' : 'config-only',
+        };
         channelRaw.channelLabels[id] = id;
       }
     }
-    
-    // Mock plugins list structure
+
+    // Build plugins list from config.
+    // Plugins are bundled extensions inside the openclaw npm package itself —
+    // they don’t have individual package.json files.  Read the main openclaw
+    // package version once and attach it as the version for all bundled plugins.
+    // External/local plugins (installed separately) may still have their own
+    // package.json; we check those paths first.
+    const ocNpmBase = path.join(require('os').homedir(), '.npm-global/lib/node_modules/openclaw');
+    let ocVersion = null;
+    try {
+      const ocPkg = JSON.parse(fs.readFileSync(path.join(ocNpmBase, 'package.json'), 'utf8'));
+      ocVersion = ocPkg.version || null;
+    } catch { /* ignore */ }
+
     if (cfg.plugins && cfg.plugins.entries) {
       pluginRaw = { plugins: [] };
       for (const [id, p] of Object.entries(cfg.plugins.entries)) {
+        const isEnabled = p.enabled !== false;
+        let version = null;
+        let origin = 'bundled';
+        // Check for standalone plugin package.json (external/local installs)
+        const standalonePluginPaths = [
+          path.join(require('os').homedir(), `.openclaw/plugins/${id}/package.json`),
+          path.join(require('os').homedir(), `.npm-global/lib/node_modules/openclaw-plugin-${id}/package.json`),
+        ];
+        for (const pkgPath of standalonePluginPaths) {
+          try {
+            const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
+            version = pkg.version || null;
+            origin = pkg._resolved ? 'npm' : 'local';
+            break;
+          } catch { /* not a standalone install */ }
+        }
+        // Fall back to openclaw package version for bundled plugins
+        if (!version) version = ocVersion;
         pluginRaw.plugins.push({
           id,
-          name: id,
-          enabled: p.enabled !== false,
-          status: p.enabled !== false ? 'loaded' : 'disabled',
-          version: '1.0.0',
-          origin: 'config'
+          name: p.name || id,
+          enabled: isEnabled,
+          status: isEnabled ? 'loaded' : 'disabled',
+          version: version || '—',
+          origin: origin,
         });
       }
     }
@@ -4061,6 +4478,7 @@ app.get('/api/system', requireDashboardAuth, async (req, res) => {
       label: channelData.channelLabels?.[id] || id,
       configured: ch.configured,
       running: ch.running,
+      liveCheckSource: ch.liveCheckSource || 'config-only',
       lastError: ch.lastError || null,
       lastStartAt: ch.lastStartAt || null,
       mode: ch.mode || null,
@@ -4131,6 +4549,16 @@ app.get('/api/system', requireDashboardAuth, async (req, res) => {
 });
 
 // ---------------------------
+
+// Safety net: this runs as a bare `node` process (no pm2/systemd auto-restart), so a single
+// stray rejection/throw from a background timer would otherwise kill the whole dashboard.
+// Log and keep serving instead of crashing.
+process.on('unhandledRejection', (reason) => {
+  console.error(`[dashboard] unhandledRejection ${new Date().toISOString()}:`, reason);
+});
+process.on('uncaughtException', (err) => {
+  console.error(`[dashboard] uncaughtException ${new Date().toISOString()}:`, err);
+});
 
 app.listen(PORT, '0.0.0.0', () => {
   console.log(`Dashboard running at http://localhost:${PORT}`);

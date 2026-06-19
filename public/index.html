@@ -65,6 +65,11 @@
               <div class="metric-sub" id="or-detail">Loading...</div>
             </div>
             <div class="panel metric-card">
+              <div class="panel-label">fal.ai Balance</div>
+              <div class="metric-value" id="fal-balance">—</div>
+              <div class="metric-sub" id="fal-detail">Loading...</div>
+            </div>
+            <div class="panel metric-card">
               <div class="panel-label">Google API Usage</div>
               <div class="metric-value" id="billing-total">—</div>
               <div class="metric-sub" id="billing-detail">Loading...</div>
@@ -155,7 +160,7 @@
               <div class="filter-row" id="task-filters">
                 <button class="filter-btn active" data-filter="all">All</button>
               </div>
-              <button id="new-task-btn" class="primary-btn">+ New task</button>
+              <button id="new-task-btn" class="primary-btn">+ Manual task</button>
             </div>
           </div>
           <div class="task-stat-grid" id="task-stats"></div>
@@ -163,14 +168,14 @@
             <div class="kanban-shell panel">
               <div class="panel-header inline-space">
                 <h3>Board</h3>
-                <span class="panel-note">Drag and drop updates tasks.json</span>
+                <span class="panel-note">OpenClaw runs auto-refresh · manual cards drag/save</span>
               </div>
               <div class="kanban" id="kanban"></div>
             </div>
             <aside class="panel activity-panel">
               <div class="panel-header">
                 <h3>Live Activity</h3>
-                <span class="panel-note">model + task context</span>
+                <span class="panel-note">sessions + task runs</span>
               </div>
               <div id="task-activity" class="stack-list"></div>
             </aside>
@@ -215,8 +220,9 @@
           <div class="panel">
             <div class="panel-header">
               <h3>Session Roster</h3>
-              <span class="panel-note">Last 48 hours · sorted by status</span>
+              <span class="panel-note" id="agents-roster-note">Last 48 hours</span>
             </div>
+            <div class="agents-roster-toolbar" id="agents-roster-controls"></div>
             <div id="agents-session-list" class="stack-list"></div>
           </div>
         </section>
@@ -225,19 +231,39 @@
         <section id="view-content" class="view">
           <div class="page-head">
             <div>
-              <div class="eyebrow">Operations</div>
+              <div class="eyebrow">Files</div>
               <h2>Content</h2>
             </div>
             <div class="page-actions">
-              <input id="content-search" type="search" placeholder="Search content…" class="search-input" autocomplete="off">
               <span class="panel-note" id="content-count">—</span>
             </div>
           </div>
-          <div class="split-pane">
-            <div class="pane-list" id="content-list"></div>
-            <div class="pane-reader" id="content-reader">
-              <div class="empty">Select a document to read.</div>
-            </div>
+          <div class="content-explorer">
+            <aside class="content-browser">
+              <div class="content-pathbar">
+                <button class="secondary-btn compact" id="content-up-btn" type="button">Up</button>
+                <input id="content-path" class="content-path-input" type="text" value="/home/flat06" autocomplete="off" spellcheck="false">
+                <button class="primary-btn compact" id="content-go-btn" type="button">Go</button>
+              </div>
+              <div class="mc-breadcrumb" id="content-breadcrumb"></div>
+              <input id="content-filter" class="mc-search" type="search" placeholder="Filter this folder…" style="width:100%;margin:8px 0;">
+              <div class="content-browser-list" id="content-list"></div>
+            </aside>
+            <section class="content-editor-pane" id="content-reader">
+              <div class="content-editor-head">
+                <div class="content-editor-meta">
+                  <div id="content-editor-title" class="content-editor-title">No file selected</div>
+                  <div id="content-editor-path" class="content-editor-path">Open a .md file from the browser.</div>
+                </div>
+                <span id="content-editor-status" class="panel-note">Idle</span>
+                <button class="secondary-btn compact" id="content-preview-btn" type="button">Preview</button>
+                <button class="secondary-btn compact" id="content-reload-btn" type="button">Reload</button>
+                <button class="primary-btn compact" id="content-save-btn" type="button" data-write-action title="Ctrl/Cmd+S">Save</button>
+              </div>
+              <div id="content-editor-empty" class="empty">Select a Markdown file to edit.</div>
+              <textarea id="content-editor" class="content-editor" spellcheck="false" style="display:none;"></textarea>
+              <div id="content-preview" class="content-preview markdown-body" style="display:none;"></div>
+            </section>
           </div>
         </section>
 
@@ -245,8 +271,8 @@
         <section id="view-approvals" class="view">
           <div class="page-head">
             <div>
-              <div class="eyebrow">Review</div>
-              <h2>Approvals</h2>
+              <div class="eyebrow">Review · configuration, not a live queue</div>
+              <h2>Approval Policies</h2>
             </div>
             <div class="page-actions">
               <span class="panel-note" id="approvals-count">Loading...</span>
@@ -267,6 +293,7 @@
               <input type="search" id="council-search" class="search-input" placeholder="Search decisions...">
             </div>
           </div>
+          <div class="chip-row" id="council-filters" style="margin-bottom:10px"></div>
           <div class="split-pane">
             <div class="pane-list" id="council-list"></div>
             <div class="pane-reader" id="council-reader">
@@ -309,6 +336,7 @@
                 <h3>Scheduled Jobs</h3>
                 <span class="panel-note" id="cron-jobs-note">—</span>
               </div>
+              <div class="chip-row" id="calendar-filters" style="margin-bottom:10px"></div>
               <div id="calendar-jobs" class="stack-list"></div>
             </div>
             <div class="panel">
@@ -329,6 +357,7 @@
               <h2>Projects</h2>
             </div>
             <div class="page-actions">
+              <input type="search" id="projects-search" class="mc-search" placeholder="Search projects…">
               <div class="filter-row" id="projects-sort-toolbar">
                 <button class="filter-btn active" data-sort="recent">Recent</button>
                 <button class="filter-btn" data-sort="progress">Progress</button>
@@ -337,6 +366,7 @@
               </div>
             </div>
           </div>
+          <div class="projects-filterbar" id="projects-filterbar"></div>
           <div class="projects-grid" id="projects-grid"></div>
         </section>
 
@@ -349,6 +379,7 @@
             </div>
             <div class="page-actions">
               <input id="memory-search" type="search" placeholder="Search memories…" class="search-input" autocomplete="off">
+              <button id="new-memory-btn" class="primary-btn compact" data-write-action>+ New</button>
               <span class="panel-note" id="memory-count">—</span>
             </div>
           </div>
@@ -396,6 +427,7 @@
               <button id="new-person-btn" class="primary-btn">+ Add Person</button>
             </div>
           </div>
+          <div class="people-toolbar" id="people-controls"></div>
           <div class="agents-grid" id="people-grid"></div>
         </section>
 
@@ -403,7 +435,7 @@
         <section id="view-office" class="view">
           <div class="page-head">
             <div>
-              <div class="eyebrow">Operations</div>
+              <div class="eyebrow">Agent Operations</div>
               <h2>Office</h2>
             </div>
             <div class="page-actions">
@@ -411,7 +443,41 @@
             </div>
           </div>
           <div id="network-stats" class="office-stats-bar"></div>
-          <div id="office-floor" class="office-floor"></div>
+          <div class="office-ops-layout">
+            <aside class="office-roster-panel">
+              <div class="office-pane-head">
+                <div>
+                  <div class="eyebrow">Roster</div>
+                  <h3>Agents</h3>
+                </div>
+                <span class="panel-note" id="office-agent-count">—</span>
+              </div>
+              <div id="office-agent-roster" class="office-agent-roster"></div>
+            </aside>
+            <section class="office-work-panel">
+              <div id="office-agent-detail" class="office-agent-detail"></div>
+              <div class="office-timeline-shell">
+                <div class="office-pane-head compact-head">
+                  <div>
+                    <div class="eyebrow">Events</div>
+                    <h3>Recent Timeline</h3>
+                  </div>
+                  <span class="panel-note">last 48h</span>
+                </div>
+                <div id="office-timeline" class="office-timeline"></div>
+              </div>
+            </section>
+            <aside class="office-queue-panel">
+              <div class="office-pane-head">
+                <div>
+                  <div class="eyebrow">Risk Queue</div>
+                  <h3>Needs Attention</h3>
+                </div>
+                <span class="panel-note" id="office-queue-count">—</span>
+              </div>
+              <div id="office-queue" class="office-queue"></div>
+            </aside>
+          </div>
         </section>
 
         <!-- Team View -->
@@ -457,7 +523,7 @@
             <div class="panel metric-card">
               <div class="panel-label">CPU Package Temp</div>
               <div class="metric-value" id="sys-cpu-temp">—</div>
-              <div class="metric-sub">Intel coretemp · Package id 0</div>
+              <div class="metric-sub" id="sys-cpu-temp-detail">Intel coretemp · Package id 0</div>
             </div>
             <div class="panel metric-card">
               <div class="panel-label">Disk Usage</div>
@@ -516,6 +582,29 @@
               </div>
               <div class="stack-list" id="sys-model-warnings"></div>
             </div>
+          </div>
+          <div class="content-grid">
+            <div class="panel">
+              <div class="panel-header">
+                <h3>Service Health</h3>
+                <span class="panel-note" id="sys-svc-note">—</span>
+              </div>
+              <div class="kv-list" id="sys-services"></div>
+            </div>
+            <div class="panel">
+              <div class="panel-header">
+                <h3>Resource Trends</h3>
+                <span class="panel-note">~24h history</span>
+              </div>
+              <div id="sys-trends"></div>
+            </div>
+          </div>
+          <div class="panel">
+            <div class="panel-header">
+              <h3>Recent Warnings</h3>
+              <span class="panel-note" id="sys-warn-note">—</span>
+            </div>
+            <div class="stack-list" id="sys-warnings"></div>
           </div>
         </section>
 
@@ -587,6 +676,7 @@
               <h3>Active Jobs</h3>
               <span class="panel-note" id="factory-active-count">—</span>
             </div>
+            <div class="chip-row" id="factory-controls" style="margin-bottom:10px"></div>
             <div id="factory-jobs-active" class="stack-list"></div>
           </div>
           <div class="panel" id="factory-disabled-panel">
@@ -608,6 +698,13 @@
             <div class="page-actions">
               <span class="panel-note" id="pipeline-updated">Loading...</span>
             </div>
+          </div>
+          <div class="panel" style="margin-bottom:18px">
+            <div class="panel-header">
+              <h3>Live Pipeline</h3>
+              <span class="panel-note">Sessions + model events, newest first</span>
+            </div>
+            <div id="pipeline-feed" class="stack-list"></div>
           </div>
           <div class="split-main-right" style="margin-bottom:18px">
             <div class="panel">
@@ -641,8 +738,9 @@
           <div class="panel">
             <div class="panel-header">
               <h3>Feedback Log</h3>
-              <span class="panel-note">Bugs · Ideas · Notes</span>
+              <span class="panel-note" id="feedback-note">Bugs · Ideas · Notes</span>
             </div>
+            <div class="feedback-toolbar" id="feedback-controls"></div>
             <div id="feedback-list" class="stack-list"></div>
           </div>
         </section>

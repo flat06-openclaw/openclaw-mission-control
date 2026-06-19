@@ -17,6 +17,7 @@ const PORT = 3000;
 const OPENCLAW_BASE = '/home/flat06/.openclaw';
 const CREDS_BASE = path.join(OPENCLAW_BASE, 'credentials');
 const OPENROUTER_KEY = process.env.OPENROUTER_KEY || '';
+const FAL_ADMIN_KEY = process.env.FAL_ADMIN_KEY || '';
 const GOOGLE_CREDS_FILE = path.join(CREDS_BASE, 'google-cloud-billing.json');
 const BILLING_ACCOUNT_ID = '01B619-AB35E9-6D2CD3';
 const GOOGLE_PROJECT_ID = 'gen-lang-client-0587222586';
@@ -548,6 +549,31 @@ app.get('/api/openrouter', async (req, res) => {
   }
 });
 
+
+// --- fal.ai Credit Balance ---
+app.get('/api/fal', async (req, res) => {
+  const result = { creditBalance: null, currency: 'USD', error: null };
+  if (!FAL_ADMIN_KEY) {
+    result.error = 'FAL_ADMIN_KEY not configured';
+    return res.json(result);
+  }
+  try {
+    const resp = await fetch('https://api.fal.ai/v1/account/billing?expand=credits', {
+      headers: { Authorization: `Key ${FAL_ADMIN_KEY}` },
+      signal: AbortSignal.timeout(10000),
+    });
+    const data = await resp.json().catch(() => ({}));
+    if (!resp.ok) {
+      result.error = data.error?.message || `fal.ai billing HTTP ${resp.status}`;
+    } else {
+      result.creditBalance = data.credits?.current_balance ?? null;
+      result.currency = data.credits?.currency || 'USD';
+    }
+  } catch (e) {
+    result.error = e.message;
+  }
+  res.json(result);
+});
 
 // --- Google Cloud Billing (via BigQuery export) ---
 app.get('/api/billing', async (req, res) => {
@@ -2471,11 +2497,25 @@ app.get('/api/monitor/overview', async (req, res) => {
 
     let openrouter = null;
     let billing = null;
+    let fal = null;
 
     try {
       openrouter = await fetchOpenRouterSnapshot();
     } catch (e) {
       openrouter = { ok: false, error: e.message };
+    }
+
+    try {
+      const falResp = await fetch('https://api.fal.ai/v1/account/billing?expand=credits', {
+        headers: { Authorization: `Key ${FAL_ADMIN_KEY}` },
+        signal: AbortSignal.timeout(8000),
+      });
+      const falData = await falResp.json().catch(() => ({}));
+      fal = falResp.ok
+        ? { creditBalance: falData.credits?.current_balance ?? null, currency: falData.credits?.currency || 'USD' }
+        : { creditBalance: null, error: falData.error?.message || `HTTP ${falResp.status}` };
+    } catch (e) {
+      fal = { creditBalance: null, error: e.message };
     }
 
     try {
@@ -2522,6 +2562,7 @@ app.get('/api/monitor/overview', async (req, res) => {
     res.json({
       updatedAt: new Date().toISOString(),
       openrouter,
+      fal,
       billing,
       monitor,
       alerts: {

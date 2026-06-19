@@ -1,15 +1,19 @@
 {
   "entries": [
     {
+      "id": "aa9ae20e-521d-427f-9922-8afe00ab235b",
       "type": "bug",
       "subject": "Pipeline layout stacks on narrow viewport",
       "notes": "split-main-right collapses at 849px breakpoint — expected but worth noting",
+      "status": "open",
       "date": "2026-05-10T00:45:00.000Z"
     },
     {
+      "id": "60288036-8156-459d-9b01-3ee4366fa380",
       "type": "idea",
       "subject": "Add auto-refresh toggle to all tabs",
       "notes": "Poll every 30s without manual refresh click",
+      "status": "open",
       "date": "2026-05-10T00:50:00.000Z"
     }
   ]
